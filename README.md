@@ -1,8 +1,12 @@
+# Altium Designer MCP · AD26 Community
+
 <p align="center">
   <img src="docs/images/ad26-mcp.png" width="100%" alt="AD26 MCP · Community 1.4.0 · Altium Designer × Model Context Protocol">
 </p>
 
-<h3 align="center">在 AI 对话里查原理图、PCB 和器件库</h3>
+<h3 align="center">用 AI 查询 Altium Designer 26 的原理图、PCB 和器件库</h3>
+
+<p align="center">An independent Model Context Protocol server for Altium Designer 26 on Windows.<br>Inspect schematics, PCB layouts, nets, BOMs and footprint pads from Codex or another MCP client.</p>
 
 <p align="center">
   <a href="https://github.com/zzj1314sq-bot/adskills/archive/refs/heads/main.zip"><b>下载源码 ZIP</b></a>　 ·　
@@ -18,7 +22,13 @@
   <a href="https://github.com/zzj1314sq-bot/adskills/actions/workflows/ad26-docs.yml"><img alt="文档校验" src="https://github.com/zzj1314sq-bot/adskills/actions/workflows/ad26-docs.yml/badge.svg"></a>
 </p>
 
-AD26 MCP 把支持 stdio 的 AI 客户端连接到本机的 Altium Designer 26。打开一个工程，就可以用中文问器件位置、引脚网络、板层和焊盘信息。社区版提供 **4 个 MCP 工具、24 条查询**，没有修改或保存设计的入口。
+**Altium Designer MCP** 是面向电子设计自动化（EDA）的独立项目。打开本机工程，在 Codex 等支持 stdio 的客户端中用中文提问，就可以核对器件位置、引脚网络、板层和焊盘尺寸。社区版提供 **4 个 MCP 工具、24 条设计查询** 和停止桥接服务的命令，不提供设计写入或保存入口。
+
+## 从对话到设计数据
+
+1. **确认查询对象。** [Python 客户端](ad26-community/python/lifecycle.py) 核对 AD26 进程、可见窗口和会话身份。如果有多个候选实例，自动连接会停止。
+2. **读出工程数据。** [原生桥](ad26-community/native/Dispatcher.pas.in) 通过 DelphiScript 把查询分发到工程、原理图、PCB 或器件库。下方 U3 示例使用 [PCB 器件枚举](ad26-community/native/PCB.pas.in)。
+3. **检查结果是否完整。** [查询手册](docs/queries.md) 列出每条命令的用途和常见限制。查询器件时要核对总数与返回数，跨页查询还要查看被跳过的文档。
 
 ## 从一个位号开始
 
@@ -78,10 +88,10 @@ python ad26-community/smoke.py C:\Tools\AD26Read
 > [!IMPORTANT]
 > 目标版本为 **AD 26.7.1.25**。社区版已通过离线安装、8 项单元测试和 stdio 工具检查，尚未在 AD 内重新编译并逐条验收。网络和 BOM 查询可能触发编译。查询结果可能包含工程路径和设计数据，请确认客户端有权处理这些资料。
 
-## 配套工具与资料
+## 版本与工程资料
 
 - **[社区版源码](ad26-community/README.md)** · [命令清单](ad26-community/catalog.json) · [硬件设计流程](hardware-design/README.md)
-- **付费配套 Skill** · 增量同步预检、受控变更与保存重开核验，依赖独立的完整版运行时，暂未开放购买。
+- **独立配套 Skill** · 增量同步预检、受控变更和保存重开核验需要另行交付的完整版运行时。两套付费 Skill 均未包含在社区版中，暂未开放购买。
 - **[历史协议档案](ad26-mcp/README.md)** · 记录早期开发环境。社区版支持范围以本页查询手册为准。
 
-原生桥改编自 [eda-agent](https://github.com/salitronic/eda-agent)。感谢 George Saliba 的工作。详见 [NOTICE](ad26-community/NOTICE) 和 [LICENSE](ad26-community/LICENSE)。
+本项目由 [zzj1314sq-bot](https://github.com/zzj1314sq-bot) 维护。AD26 适配工作涵盖会话识别、查询接口、独立安装和离线验证。原生桥改编自 [eda-agent](https://github.com/salitronic/eda-agent)。感谢 George Saliba 的工作。详见 [NOTICE](ad26-community/NOTICE) 和 [LICENSE](ad26-community/LICENSE)。

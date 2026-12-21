@@ -1,6 +1,6 @@
 [返回首页](../README.md)　/　[安装与配置](../ad26-community/README.md)　/　[机器可读目录](../ad26-community/catalog.json)
 
-# 查询手册 · Community 1.4.0
+# Altium Designer MCP 查询手册 · Community 1.4.0
 
 [会话与文档](#session)　·　[工程与网络](#project)　·　[原理图](#schematic)　·　[PCB](#pcb)　·　[器件库](#library)
 
