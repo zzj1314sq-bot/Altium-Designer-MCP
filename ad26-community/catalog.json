@@ -1,0 +1,51 @@
+{
+  "revision": "ad26-community-v1.4.0",
+  "protocol_version": 26,
+  "ad_version": "26.7.1.25",
+  "tools": [
+    "ad26_runtime_status",
+    "ad26_health",
+    "ad26_stop",
+    "ad26_query"
+  ],
+  "commands": [
+    "application.ping",
+    "application.get_version",
+    "application.stop_server",
+    "application.get_open_documents",
+    "application.get_active_document",
+    "project.get_focused",
+    "project.get_open_projects",
+    "project.get_project_path",
+    "project.get_documents",
+    "project.get_messages",
+    "project.get_compile_freshness",
+    "project.get_design_stats",
+    "project.get_nets",
+    "project.find_component",
+    "project.get_bom",
+    "generic.query_objects",
+    "library.get_component_details",
+    "library.get_components",
+    "library.get_footprints",
+    "library.get_footprint_pads",
+    "pcb.get_board_statistics",
+    "pcb.get_components",
+    "pcb.get_layer_stackup",
+    "pcb.get_mech_layer_names",
+    "generic.get_sch_geometry"
+  ],
+  "native": [
+    "Altium_API.PrjScr",
+    "Application.pas",
+    "Dispatcher.pas",
+    "Main.pas",
+    "PCB.pas",
+    "Project.pas",
+    "StatusForm.dfm",
+    "StatusForm.pas",
+    "Utils.pas",
+    "Generic.pas",
+    "Library.pas"
+  ]
+}

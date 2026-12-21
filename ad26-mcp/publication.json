@@ -7,8 +7,8 @@
   "standard_mcp_tools": 5,
   "fixture_origin": "synthetic, not native evidence",
   "files_sha256": {
-    "README.md": "fcf24aae8a380ec4af6dd1a38dffae5670bd6d265241a881f1b35b6c74293864",
-    "ad26-mcp/README.md": "b208abbc2e6377120e6c042fa1c4d9802075639a529b49f220081a1b3dabf55a",
+    "README.md": "f7fe403d87cffb92b7c333c79b5b38fa524cbf4fd1feb0c44ed6e0cf2df7591c",
+    "ad26-mcp/README.md": "ebf33a0cfb12411083b28a8e05f799f66cd3c8c7cc7ffc4eb65465322362668b",
     "ad26-mcp/docs/protocol.md": "16b3a1c9ad4a8db98001a998944bf698b40cb00c4af8982b342cb06ce241f5c3",
     "ad26-mcp/docs/setup.md": "01a29372c63b2abca1709baad0c392b60f1db526d094c46b17865efc542d9ab8",
     "ad26-mcp/docs/verification.md": "513394c966e26e376104d4129843fff87383d21353743846eed358a71ca76af8",

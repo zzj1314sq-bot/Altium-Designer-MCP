@@ -1,0 +1,654 @@
+{ Modified for AD26 ad26-community-v1.4.0 distribution. See NOTICE. }
+
+Function Lib_UnescPath(P : String) : String;
+Begin
+    Result := StringReplace(P, '\\', '\', -1);
+End;
+
+Function Lib_IsSamePath(Actual, Want : String) : Boolean;
+Var
+    ABase, WBase : String;
+    P : Integer;
+Begin
+    Result := False;
+    If (Actual = '') Or (Want = '') Then Exit;
+    If UpperCase(Actual) = UpperCase(Want) Then
+    Begin
+        Result := True;
+        Exit;
+    End;
+    ABase := Actual;
+    P := 0;
+    While Pos('\', ABase) > 0 Do
+    Begin
+        P := Pos('\', ABase);
+        ABase := Copy(ABase, P + 1, Length(ABase));
+    End;
+    WBase := Want;
+    While Pos('\', WBase) > 0 Do
+    Begin
+        P := Pos('\', WBase);
+        WBase := Copy(WBase, P + 1, Length(WBase));
+    End;
+    If (ABase <> '') And (UpperCase(ABase) = UpperCase(WBase)) Then Result := True;
+End;
+
+Function Lib_TargetSchLib(RequestId : String;
+                          Var LibPath : String; Var Err : String) : ISch_Lib;
+Var
+    Lib : ISch_Lib;
+    ActualPath : String;
+Begin
+    Result := Nil;
+    Err := '';
+    LibPath := StringReplace(LibPath, '\\', '\', -1);
+    Lib := Nil;
+    Try Lib := SchServer.GetCurrentSchDocument; Except Lib := Nil; End;
+
+    If LibPath <> '' Then
+    Begin
+        { already the focused document? }
+        If Lib <> Nil Then
+        Begin
+            ActualPath := '';
+            Try ActualPath := Lib.DocumentName; Except ActualPath := ''; End;
+            If Not Lib_IsSamePath(ActualPath, LibPath) Then Lib := Nil;
+        End;
+        { otherwise try to resolve it by path without stealing focus }
+        If Lib = Nil Then
+        Begin
+            { assigned straight from the call, the shape probe m6-l1b compiled:
+              an intermediate ISch_Document variable would add a cast that was
+              never proven }
+            Try Lib := SchServer.GetSchDocumentByPath(LibPath); Except Lib := Nil; End;
+        End;
+        If Lib = Nil Then
+        Begin
+            Err := BuildErrorResponse(RequestId, 'LIB_NOT_LOADED',
+                'Schematic library is not loaded in the editor: ' + LibPath
+                + '. Open it first with application.run_process '
+                + '(WorkspaceManager:OpenObject), then call again.');
+            Exit;
+        End;
+    End;
+
+    If Lib = Nil Then
+    Begin
+        Err := BuildErrorResponse(RequestId, 'NO_SCHLIB',
+            'No schematic library is active; pass library_path');
+        Exit;
+    End;
+
+    If Lib.ObjectId <> eSchLib Then
+    Begin
+        Err := BuildErrorResponse(RequestId, 'WRONG_DOC_KIND',
+            'Active document is not a schematic library (ObjectId='
+            + IntToStr(Lib.ObjectId) + '); pass library_path to a .SchLib');
+        Result := Nil;
+        Exit;
+    End;
+
+    Try ActualPath := Lib.DocumentName; Except ActualPath := ''; End;
+    If ActualPath <> '' Then LibPath := ActualPath;
+    Result := Lib;
+End;
+
+Function Lib_ParamsJson(Comp : ISch_Component; Var ParamCount : Integer) : String;
+Var
+    Iter : ISch_Iterator;
+    Param : ISch_Parameter;
+    Body : String;
+    N : Integer;
+    Nm, Tx : String;
+Begin
+    Result := '[]';
+    ParamCount := 0;
+    If Comp = Nil Then Exit;
+    Body := '';
+    N := 0;
+    Iter := Nil;
+    Try Iter := Comp.SchIterator_Create; Except Iter := Nil; End;
+    If Iter = Nil Then Exit;
+    Try
+        Iter.AddFilter_ObjectSet(MkSet(eParameter));
+        Param := Iter.FirstSchObject;
+        While Param <> Nil Do
+        Begin
+            Nm := '';
+            Tx := '';
+            Try Nm := Param.Name; Except Nm := ''; End;
+            Try Tx := Param.Text; Except Tx := ''; End;
+            If N > 0 Then Body := Body + ',';
+            Body := Body + '{"name":"' + EscapeJsonString(Nm)
+                  + '","text":"' + EscapeJsonString(Tx) + '"}';
+            N := N + 1;
+            Param := Iter.NextSchObject;
+        End;
+    Except
+    End;
+    Comp.SchIterator_Destroy(Iter);
+    ParamCount := N;
+    Result := '[' + Body + ']';
+End;
+
+Function Lib_ModelsJson(Comp : ISch_Component; Var ModelCount : Integer) : String;
+Var
+    ImplIter : ISch_Iterator;
+    Impl : ISch_Implementation;
+    Link : ISch_ModelDatafileLink;
+    Body, Links, Nm, Mt, Ent, Kind, Loc : String;
+    N, J, LinkCount, LN : Integer;
+    IsCur, UseLib : Boolean;
+Begin
+    Result := '[]';
+    ModelCount := 0;
+    If Comp = Nil Then Exit;
+    Body := '';
+    N := 0;
+    ImplIter := Nil;
+    Try ImplIter := Comp.SchIterator_Create; Except ImplIter := Nil; End;
+    If ImplIter = Nil Then Exit;
+    Try
+        ImplIter.AddFilter_ObjectSet(MkSet(eImplementation));
+        Impl := ImplIter.FirstSchObject;
+        While Impl <> Nil Do
+        Begin
+            Nm := '';
+            Mt := '';
+            IsCur := False;
+            UseLib := False;
+            Try Nm := Impl.ModelName; Except Nm := ''; End;
+            Try Mt := Impl.ModelType; Except Mt := ''; End;
+            Try IsCur := Impl.IsCurrent; Except IsCur := False; End;
+            Try UseLib := Impl.UseComponentLibrary; Except UseLib := False; End;
+
+            LinkCount := 0;
+            Try LinkCount := Impl.DatafileLinkCount; Except LinkCount := 0; End;
+            Links := '';
+            LN := 0;
+            For J := 0 To LinkCount - 1 Do
+            Begin
+                Link := Nil;
+                Try Link := Impl.DatafileLink[J]; Except Link := Nil; End;
+                If Link <> Nil Then
+                Begin
+                    Ent := '';
+                    Kind := '';
+                    Loc := '';
+                    Try Ent := Link.EntityName; Except Ent := ''; End;
+                    Try Kind := Link.FileKind; Except Kind := ''; End;
+                    Try Loc := Link.Location; Except Loc := ''; End;
+                    If LN > 0 Then Links := Links + ',';
+                    Links := Links + '{"entity_name":"' + EscapeJsonString(Ent)
+                           + '","file_kind":"' + EscapeJsonString(Kind)
+                           + '","location":"' + EscapeJsonString(Loc) + '"}';
+                    LN := LN + 1;
+                End;
+            End;
+
+            If N > 0 Then Body := Body + ',';
+            Body := Body + '{"model_name":"' + EscapeJsonString(Nm)
+                  + '","model_type":"' + EscapeJsonString(Mt)
+                  + '","is_current":' + BoolToJsonStr(IsCur)
+                  + ',"use_component_library":' + BoolToJsonStr(UseLib)
+                  + ',"datafile_links":[' + Links + ']}';
+            N := N + 1;
+            Impl := ImplIter.NextSchObject;
+        End;
+    Except
+    End;
+    Comp.SchIterator_Destroy(ImplIter);
+    ModelCount := N;
+    Result := '[' + Body + ']';
+End;
+
+Function Lib_FindComponent(Lib : ISch_Lib; CompName : String) : ISch_Component;
+Begin
+    Result := Nil;
+    If (Lib = Nil) Or (CompName = '') Then Exit;
+    Try Result := Lib.GetState_SchComponentByLibRef(CompName); Except Result := Nil; End;
+End;
+
+Function Lib_FindComponentByPath(LibPath, CompName : String) : ISch_Component;
+Var
+    Lib : ISch_Lib;
+    IsLib : Boolean;
+Begin
+    Result := Nil;
+    If (LibPath = '') Or (CompName = '') Then Exit;
+    Lib := Nil;
+    Try Lib := SchServer.GetSchDocumentByPath(LibPath); Except Lib := Nil; End;
+    If Lib = Nil Then Exit;
+    IsLib := False;
+    Try
+        If Lib.ObjectId = eSchLib Then IsLib := True;
+    Except
+        IsLib := False;
+    End;
+    If Not IsLib Then Exit;
+    Result := Lib_FindComponent(Lib, CompName);
+End;
+
+Function Lib_GetComponentDetails(Params : String; RequestId : String) : String;
+Var
+    LibPath, CompName, Err, DocPath, Desig, Comment : String;
+    Lib : ISch_Lib;
+    Comp : ISch_Component;
+    ParamsJson, ModelsJson : String;
+    ParamCount, ModelCount : Integer;
+    LocX, LocY : Integer;
+Begin
+    CompName := ExtractJsonValue(Params, 'component_name');
+    If CompName = '' Then CompName := ExtractJsonValue(Params, 'name');
+    If CompName = '' Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'MISSING_PARAMS',
+            'component_name parameter is required');
+        Exit;
+    End;
+    LibPath := Lib_UnescPath(ExtractJsonValue(Params, 'library_path'));
+
+    Lib := Lib_TargetSchLib(RequestId, LibPath, Err);
+    If Lib = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+    DocPath := LibPath;
+
+    Comp := Lib_FindComponent(Lib, CompName);
+    If Comp = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'COMPONENT_NOT_FOUND',
+            'No component named "' + CompName + '" in ' + DocPath);
+        Exit;
+    End;
+
+    Desig := '';
+    Comment := '';
+    LocX := 0;
+    LocY := 0;
+    Try Desig := Comp.Designator.Text; Except Desig := ''; End;
+    Try Comment := Comp.Comment.Text; Except Comment := ''; End;
+    Try LocX := CoordToMils(Comp.Location.X); Except LocX := 0; End;
+    Try LocY := CoordToMils(Comp.Location.Y); Except LocY := 0; End;
+
+    ParamsJson := Lib_ParamsJson(Comp, ParamCount);
+    ModelsJson := Lib_ModelsJson(Comp, ModelCount);
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"library_path":"' + EscapeJsonString(DocPath) + '"'
+        + ',"component_name":"' + EscapeJsonString(CompName) + '"'
+        + ',"lib_reference":"' + EscapeJsonString(Comp.LibReference) + '"'
+        + ',"designator":"' + EscapeJsonString(Desig) + '"'
+        + ',"comment":"' + EscapeJsonString(Comment) + '"'
+        + ',"x":' + IntToStr(LocX) + ',"y":' + IntToStr(LocY)
+        + ',"coordinate_unit":"mil"'
+        + ',"parameter_count":' + IntToStr(ParamCount)
+        + ',"parameters":' + ParamsJson
+        + ',"model_count":' + IntToStr(ModelCount)
+        + ',"models":' + ModelsJson
+        + ',"alias_name":""'
+        + ',"persisted":false}');
+End;
+
+Function Lib_GetComponents(Params : String; RequestId : String) : String;
+Var
+    LibPath, WithParamsStr, WithDesigStr, PwRes : String;
+    Reader : ILibCompInfoReader;
+    Info : IComponentInfo;
+    Comp : ISch_Component;
+    Rows, Row, NameStr, Desig, ParamsJson : String;
+    Total, I, Limit, Emitted, ReadOk, ParamCount : Integer;
+    WithParams, WithDesignator, FocusedIsLib : Boolean;
+Begin
+    LibPath := Lib_UnescPath(ExtractJsonValue(Params, 'library_path'));
+    PwRes := '';
+    If LibPath = '' Then
+    Begin
+        { no path: use the focused document, but only if it really is a library }
+        FocusedIsLib := False;
+        Try
+            If SchServer.GetCurrentSchDocument <> Nil Then
+            Begin
+                If SchServer.GetCurrentSchDocument.ObjectId = eSchLib Then
+                    FocusedIsLib := True;
+            End;
+        Except
+            FocusedIsLib := False;
+        End;
+        If Not FocusedIsLib Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NO_LIBRARY',
+                'No library_path given and the focused document is not a .SchLib');
+            Exit;
+        End;
+        Try PwRes := SchServer.GetCurrentSchDocument.DocumentName; Except PwRes := ''; End;
+        If PwRes = '' Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NO_LIBRARY',
+                'No library_path and the focused library reports no document name');
+            Exit;
+        End;
+        LibPath := PwRes;
+    End;
+
+    WithParamsStr := LowerCase(ExtractJsonValue(Params, 'with_parameters'));
+    WithParams := (WithParamsStr = 'true') Or (WithParamsStr = '1');
+    WithDesigStr := LowerCase(ExtractJsonValue(Params, 'with_designator'));
+    WithDesignator := (WithDesigStr = 'true') Or (WithDesigStr = '1');
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 2000);
+    If Limit <= 0 Then Limit := 2000;
+
+    Reader := Nil;
+    ReadOk := 0;
+    Try Reader := SchServer.CreateLibCompInfoReader(LibPath); Except Reader := Nil; End;
+    If Reader = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'NO_READER',
+            'CreateLibCompInfoReader returned nil for ' + LibPath);
+        Exit;
+    End;
+    Try
+        Reader.ReadAllComponentInfo;
+        ReadOk := 1;
+    Except
+        ReadOk := 0;
+    End;
+    Total := 0;
+    Try Total := Reader.NumComponentInfos; Except Total := 0; End;
+    If ReadOk = 0 Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'LIB_UNREADABLE',
+            'ReadAllComponentInfo failed for ' + LibPath);
+        Exit;
+    End;
+
+    Rows := '';
+    Emitted := 0;
+    For I := 0 To Total - 1 Do
+    Begin
+        If Emitted >= Limit Then Break;
+        Info := Nil;
+        Try Info := Reader.ComponentInfos[I]; Except Info := Nil; End;
+        If Info <> Nil Then
+        Begin
+            NameStr := '';
+            Try NameStr := Info.CompName; Except NameStr := ''; End;
+            Row := '{"index":' + IntToStr(I)
+                 + ',"name":"' + EscapeJsonString(NameStr) + '"';
+            If WithDesignator Or WithParams Then
+            Begin
+                Comp := Lib_FindComponentByPath(LibPath, NameStr);
+                Desig := '';
+                If Comp <> Nil Then
+                    Try Desig := Comp.Designator.Text; Except Desig := ''; End;
+                If WithDesignator Then
+                    Row := Row + ',"designator":"' + EscapeJsonString(Desig) + '"';
+                If WithParams Then
+                Begin
+                    ParamsJson := Lib_ParamsJson(Comp, ParamCount);
+                    Row := Row + ',"parameter_count":' + IntToStr(ParamCount)
+                         + ',"parameters":' + ParamsJson;
+                End;
+            End;
+            Row := Row + '}';
+            If Emitted > 0 Then Rows := Rows + ',';
+            Rows := Rows + Row;
+            Emitted := Emitted + 1;
+        End;
+    End;
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"library_path":"' + EscapeJsonString(LibPath) + '"'
+        + ',"count":' + IntToStr(Total)
+        + ',"returned":' + IntToStr(Emitted)
+        + ',"limit":' + IntToStr(Limit)
+        + ',"with_parameters":' + BoolToJsonStr(WithParams)
+        + ',"with_designator":' + BoolToJsonStr(WithDesignator)
+        + ',"alias_name_available":false'
+        + ',"components":[' + Rows + ']}');
+End;
+
+Function Lib_TargetPcbLib(RequestId : String; Var LibPath : String;
+                          Var Err : String) : IPCB_Library;
+Var
+    PcbLib : IPCB_Library; ServerDoc : IServerDocument;
+    ActiveView : IServerDocumentView;
+Begin
+    Result := Nil; Err := ''; LibPath := Lib_UnescPath(LibPath);
+    If LibPath = '' Then Begin
+        ActiveView := Client.GetCurrentView;
+        If ActiveView <> Nil Then Begin ServerDoc := ActiveView.GetOwnerDocument; If ServerDoc <> Nil Then LibPath := ServerDoc.FileName; End;
+    End;
+    If LibPath = '' Then Begin Err := BuildErrorResponse(RequestId, 'NO_LIBRARY', 'Explicit library_path required'); Exit; End;
+    ServerDoc := Client.GetDocumentByPath(LibPath);
+    If ServerDoc = Nil Then Begin Err := BuildErrorResponse(RequestId, 'NOT_LOADED', 'Exact library document must already be loaded'); Exit; End;
+    If Not Lib_IsSamePath(ServerDoc.FileName, LibPath) Then Begin Err := BuildErrorResponse(RequestId, 'LIBRARY_IDENTITY', 'Loaded path differs from requested library'); Exit; End;
+    PcbLib := PCBServer.GetPCBLibraryByPath(LibPath);
+    If PcbLib = Nil Then Begin Err := BuildErrorResponse(RequestId, 'NO_PCBLIB', 'Exact open document is not a PCB library'); Exit; End;
+    Result := PcbLib;
+End;
+
+Function Lib_PadShapeName(Pad : IPCB_Pad) : String;
+Begin
+    Result := 'round';
+    Try
+        If Pad.TopShape = eRectangular Then Result := 'rectangular'
+        Else If Pad.TopShape = eRoundRectangle Then Result := 'roundrectangle'
+        Else If Pad.TopShape = eOctagonal Then Result := 'octagonal';
+    Except
+        Result := 'unknown';
+    End;
+End;
+
+Function Lib_PadLayerName(Pad : IPCB_Pad) : String;
+Begin
+    Result := 'other';
+    Try
+        If Pad.Layer = eMultiLayer Then Result := 'multi'
+        Else If Pad.Layer = eBottomLayer Then Result := 'bottom'
+        Else If Pad.Layer = eTopLayer Then Result := 'top';
+    Except
+        Result := 'unknown';
+    End;
+End;
+
+Function Lib_GetFootprints(Params : String; RequestId : String) : String;
+Var
+    LibPath, Err, Rows, Row, NameStr, DescrStr : String;
+    PcbLib : IPCB_Library;
+    Iter : IPCB_LibraryIterator;
+    Fp : IPCB_LibComponent;
+    Total, Emitted, Limit : Integer;
+Begin
+    LibPath := ExtractJsonValue(Params, 'library_path');
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 2000);
+    If Limit <= 0 Then Limit := 2000;
+
+    PcbLib := Lib_TargetPcbLib(RequestId, LibPath, Err);
+    If PcbLib = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+
+    Rows := '';
+    Total := 0;
+    Emitted := 0;
+    Iter := Nil;
+    Try Iter := PcbLib.LibraryIterator_Create; Except Iter := Nil; End;
+    If Iter = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'ITERATOR_FAILED',
+            'LibraryIterator_Create returned nil for ' + LibPath);
+        Exit;
+    End;
+    Try
+        Fp := Iter.FirstPCBObject;
+        While Fp <> Nil Do
+        Begin
+            Total := Total + 1;
+            If Emitted < Limit Then
+            Begin
+                NameStr := '';
+                DescrStr := '';
+                Try NameStr := Fp.Name; Except NameStr := ''; End;
+                Try DescrStr := Fp.Description; Except DescrStr := ''; End;
+                Row := '{"index":' + IntToStr(Total - 1)
+                     + ',"name":"' + EscapeJsonString(NameStr) + '"'
+                     + ',"description":"' + EscapeJsonString(DescrStr) + '"}';
+                If Emitted > 0 Then Rows := Rows + ',';
+                Rows := Rows + Row;
+                Emitted := Emitted + 1;
+            End;
+            Fp := Iter.NextPCBObject;
+        End;
+    Except
+    End;
+    PcbLib.LibraryIterator_Destroy(Iter);
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"library_path":"' + EscapeJsonString(LibPath) + '"'
+        + ',"count":' + IntToStr(Total)
+        + ',"returned":' + IntToStr(Emitted)
+        + ',"limit":' + IntToStr(Limit)
+        + ',"footprints":[' + Rows + ']'
+        + ',"persisted":false}');
+End;
+
+Function Lib_GetFootprintPads(Params : String; RequestId : String) : String;
+Var
+    LibPath, Err, FpWanted, FpName, Rows, Row, ShapeStr, LayerStr : String;
+    PcbLib : IPCB_Library;
+    Iter : IPCB_LibraryIterator;
+    GrpIter : IPCB_GroupIterator;
+    Fp, Target : IPCB_LibComponent;
+    Pad : IPCB_Pad;
+    XOrg, YOrg : TCoord;
+    PadCount, Emitted, Limit : Integer;
+    NameStr : String;
+Begin
+    LibPath := ExtractJsonValue(Params, 'library_path');
+    FpWanted := ExtractJsonValue(Params, 'footprint_name');
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 500);
+    If Limit <= 0 Then Limit := 500;
+
+    PcbLib := Lib_TargetPcbLib(RequestId, LibPath, Err);
+    If PcbLib = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+
+    { pick the footprint: by name when given, else whatever the editor has open }
+    Target := Nil;
+    If FpWanted = '' Then
+    Begin
+        Try Target := PcbLib.CurrentComponent; Except Target := Nil; End;
+    End
+    Else
+    Begin
+        Iter := Nil;
+        Try Iter := PcbLib.LibraryIterator_Create; Except Iter := Nil; End;
+        If Iter <> Nil Then
+        Begin
+            Try
+                Fp := Iter.FirstPCBObject;
+                While Fp <> Nil Do
+                Begin
+                    NameStr := '';
+                    Try NameStr := Fp.Name; Except NameStr := ''; End;
+                    If UpperCase(NameStr) = UpperCase(FpWanted) Then
+                    Begin
+                        Target := Fp;
+                        Break;
+                    End;
+                    Fp := Iter.NextPCBObject;
+                End;
+            Except
+            End;
+            PcbLib.LibraryIterator_Destroy(Iter);
+        End;
+    End;
+
+    If Target = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'FOOTPRINT_NOT_FOUND',
+            'No footprint named "' + FpWanted + '" in ' + LibPath);
+        Exit;
+    End;
+
+    FpName := '';
+    Try FpName := Target.Name; Except FpName := ''; End;
+    XOrg := 0;
+    YOrg := 0;
+    Try XOrg := Target.X; Except XOrg := 0; End;
+    Try YOrg := Target.Y; Except YOrg := 0; End;
+
+    Rows := '';
+    PadCount := 0;
+    Emitted := 0;
+    GrpIter := Nil;
+    Try GrpIter := Target.GroupIterator_Create; Except GrpIter := Nil; End;
+    If GrpIter = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'ITERATOR_FAILED',
+            'GroupIterator_Create returned nil for footprint "' + FpName + '"');
+        Exit;
+    End;
+    Try
+        GrpIter.AddFilter_ObjectSet(MkSet(ePadObject));
+        Pad := GrpIter.FirstPCBObject;
+        While Pad <> Nil Do
+        Begin
+            PadCount := PadCount + 1;
+            If Emitted < Limit Then
+            Begin
+                NameStr := '';
+                Try NameStr := Pad.Name; Except NameStr := ''; End;
+                ShapeStr := Lib_PadShapeName(Pad);
+                LayerStr := Lib_PadLayerName(Pad);
+                Row := '{"name":"' + EscapeJsonString(NameStr) + '"'
+                     + ',"x":' + IntToStr(CoordToMils(Pad.X - XOrg))
+                     + ',"y":' + IntToStr(CoordToMils(Pad.Y - YOrg))
+                     + ',"size_x":' + IntToStr(CoordToMils(Pad.TopXSize))
+                     + ',"size_y":' + IntToStr(CoordToMils(Pad.TopYSize))
+                     + ',"shape":"' + EscapeJsonString(ShapeStr) + '"'
+                     + ',"layer":"' + EscapeJsonString(LayerStr) + '"'
+                     + ',"hole":' + IntToStr(CoordToMils(Pad.HoleSize))
+                     + ',"rotation":' + FloatToJsonStr(Pad.Rotation) + '}';
+                If Emitted > 0 Then Rows := Rows + ',';
+                Rows := Rows + Row;
+                Emitted := Emitted + 1;
+            End;
+            Pad := GrpIter.NextPCBObject;
+        End;
+    Except
+    End;
+    Target.GroupIterator_Destroy(GrpIter);
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"library_path":"' + EscapeJsonString(LibPath) + '"'
+        + ',"footprint_name":"' + EscapeJsonString(FpName) + '"'
+        + ',"pad_count":' + IntToStr(PadCount)
+        + ',"returned":' + IntToStr(Emitted)
+        + ',"limit":' + IntToStr(Limit)
+        + ',"origin_x":' + IntToStr(CoordToMils(XOrg))
+        + ',"origin_y":' + IntToStr(CoordToMils(YOrg))
+        + ',"coordinate_unit":"mil"'
+        + ',"pads":[' + Rows + ']'
+        + ',"persisted":false}');
+End;
+
+Function HandleLibraryCommand(Action : String; Params : String; RequestId : String) : String;
+Var
+    U : String;
+Begin
+    U := UpperCase(Action);
+    If U = 'GET_COMPONENT_DETAILS' Then Result := Lib_GetComponentDetails(Params, RequestId)
+    Else If U = 'GET_COMPONENTS' Then Result := Lib_GetComponents(Params, RequestId)
+    Else If U = 'GET_FOOTPRINTS' Then Result := Lib_GetFootprints(Params, RequestId)
+    Else If U = 'GET_FOOTPRINT_PADS' Then Result := Lib_GetFootprintPads(Params, RequestId)
+    Else Result := BuildErrorResponse(RequestId, 'CAPABILITY_DISABLED', 'Query not available');
+End;

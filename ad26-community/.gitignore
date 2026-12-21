@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.log
+ipc/
+candidates/
+*.zip
+connection.json
+runtime-release.json
+*.fragment.*
+*.PcbDoc
+*.SchDoc
+*.PrjPcb
+*.PcbLib
+*.SchLib
+*.IntLib

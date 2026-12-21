@@ -1,0 +1,120 @@
+{ Modified for AD26 ad26-community-v1.4.0 distribution. See NOTICE. }
+{ SPDX-License-Identifier: Apache-2.0                                   }
+{ Copyright (c) 2026 George Saliba <george.saliba@salitronic.com>                                      }
+Function App_Ping(RequestId : String) : String;
+Begin
+    // Return the compiled-in SCRIPT_VERSION so Python can detect a stale
+    // Altium script cache. cast_errors surfaces the silent-cast counter
+    // (see RecordCastError), non-zero at session end indicates an
+    // interface mismatch worth investigating.
+    Result := BuildSuccessResponse(RequestId,
+        '{"pong":true,"script_version":"' + SCRIPT_VERSION +
+        '","protocol_version":' + IntToStr(PROTOCOL_VERSION) +
+        ',"cast_errors":' + IntToStr(CastErrorCount) + ',"process_depth":' + IntToStr(Client.GetProcessControl.ProcessDepth) + '}');
+End;
+
+Function App_GetVersion(RequestId : String) : String;
+Var
+    Data, Ver : String;
+Begin
+    Ver := '';
+    Try
+        Ver := Client.GetProductVersion;
+    Except
+        Ver := '';
+    End;
+    If Ver <> '' Then
+        Data := '{"version":"' + EscapeJsonString(Ver) + '","product_name":"Altium Designer"}'
+    Else
+        Data := '{"product_name":"Altium Designer","note":"Version API not available in DelphiScript"}';
+    Result := BuildSuccessResponse(RequestId, Data);
+End;
+
+Function App2_GetOpenDocuments(RequestId : String) : String;
+Var
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    I, J, Count : Integer;
+    Data, DocInfo, FileName, FullPath, Kind, LoadedStr : String;
+    FirstItem, IsLoaded : Boolean;
+    ProbeDoc : IServerDocument; ModifiedStr : String;
+Begin
+    Workspace := GetWorkspace;
+    If Workspace = Nil Then Begin Result := BuildErrorResponse(RequestId, 'NO_WORKSPACE', 'No workspace'); Exit; End;
+
+    Data := '[';
+    FirstItem := True;
+    Count := 0;
+    For I := 0 To Workspace.DM_ProjectCount - 1 Do
+    Begin
+        Project := Workspace.DM_Projects(I);
+        If Project <> Nil Then
+        Begin
+            For J := 0 To Project.DM_LogicalDocumentCount - 1 Do
+            Begin
+                Doc := Project.DM_LogicalDocuments(J);
+                If Doc <> Nil Then
+                Begin
+                    FileName := Doc.DM_FileName;
+                    FullPath := FileName;
+                    Try FullPath := Doc.DM_FullPath; Except FullPath := FileName; End;
+                    If FullPath = '' Then FullPath := FileName;
+                    Kind := '';
+                    Try Kind := Doc.DM_DocumentKind; Except Kind := ''; End;
+                    If Kind = '' Then Kind := DocKindOf(FullPath);
+
+                    IsLoaded := False;
+                    Try
+                        If Client.GetDocumentByPath(FullPath) <> Nil Then IsLoaded := True;
+                    Except IsLoaded := False; End;
+                    If IsLoaded Then LoadedStr := 'true' Else LoadedStr := 'false';
+                    ModifiedStr := 'false';
+                    ProbeDoc := Client.GetDocumentByPath(FullPath);
+                    If ProbeDoc <> Nil Then ModifiedStr := BoolToJsonStr(ProbeDoc.Modified);
+
+                    If Not FirstItem Then Data := Data + ',';
+                    FirstItem := False;
+                    Inc(Count);
+                    DocInfo := '{"file_name":"' + EscapeJsonString(ExtractFileName(FileName)) + '"';
+                    DocInfo := DocInfo + ',"file_path":"' + EscapeJsonString(FullPath) + '"';
+                    DocInfo := DocInfo + ',"document_kind":"' + EscapeJsonString(Kind) + '"';
+                    DocInfo := DocInfo + ',"project":"' + EscapeJsonString(Project.DM_ProjectFullPath) + '"';
+                    DocInfo := DocInfo + ',"loaded":' + LoadedStr + ',"modified":' + ModifiedStr + '}';
+                    Data := Data + DocInfo;
+                End;
+            End;
+        End;
+    End;
+    Data := Data + ']';
+    Result := BuildSuccessResponse(RequestId, Data);
+End;
+
+Function App2_GetActiveDocument(RequestId : String) : String;
+Var
+    View : IServerDocumentView;
+    ServerDoc : IServerDocument;
+    Data, FullPath, Kind : String;
+Begin
+    Data := '{}';
+    View := Client.GetCurrentView;
+    If View <> Nil Then Begin
+        ServerDoc := View.GetOwnerDocument;
+        If ServerDoc <> Nil Then Begin
+            FullPath := ServerDoc.FileName; Kind := DocKindOf(FullPath);
+            Data := '{"file_name":"' + EscapeJsonString(ExtractFileName(FullPath)) + '"';
+            Data := Data + ',"file_path":"' + EscapeJsonString(FullPath) + '"';
+            Data := Data + ',"document_kind":"' + EscapeJsonString(Kind) + '","identity_source":"client_current_view"}';
+        End;
+    End;
+    Result := BuildSuccessResponse(RequestId, Data);
+End;
+
+Function HandleApplicationCommand(Action : String; Params : String; RequestId : String) : String;
+Begin
+    If Action = 'ping' Then Result := App_Ping(RequestId)
+    Else If Action = 'get_version' Then Result := App_GetVersion(RequestId)
+    Else If Action = 'get_open_documents' Then Result := App2_GetOpenDocuments(RequestId)
+    Else If Action = 'get_active_document' Then Result := App2_GetActiveDocument(RequestId)
+    Else Result := BuildErrorResponse(RequestId, 'CAPABILITY_DISABLED', 'Query not available');
+End;

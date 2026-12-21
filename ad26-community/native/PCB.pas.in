@@ -1,0 +1,478 @@
+{ Modified for AD26 ad26-community-v1.4.0 distribution. See NOTICE. }
+
+Function PCB_ActiveBoard(RequestId : String; Var Err : String) : IPCB_Board;
+Var
+    Board : IPCB_Board;
+Begin
+    Result := Nil;
+    Err := '';
+    Board := Nil;
+    Try Board := PCBServer.GetCurrentPCBBoard; Except Board := Nil; End;
+    If Board = Nil Then
+    Begin
+        Err := BuildErrorResponse(RequestId, 'NO_PCB',
+            'No PCB document is active; activate one first');
+        Exit;
+    End;
+    Result := Board;
+End;
+
+Function PCB_FocusedPath : String;
+Var
+    Workspace : IWorkspace;
+    Doc : IDocument;
+Begin
+    Result := '';
+    Workspace := GetWorkspace;
+    If Workspace = Nil Then Exit;
+    Doc := Workspace.DM_FocusedDocument;
+    If Doc = Nil Then Exit;
+    Try Result := Doc.DM_FullPath; Except Result := ''; End;
+End;
+
+Function PCB_LayerName(Board : IPCB_Board; LayerId : TLayer) : String;
+Var
+    Stack : IPCB_LayerStack_V7;
+    Obj : IPCB_LayerObject_V7;
+    Nm : String;
+Begin
+    Result := 'Layer' + IntToStr(Ord(LayerId));
+    If Board = Nil Then Exit;
+    Stack := Nil;
+    Try Stack := Board.LayerStack_V7; Except Stack := Nil; End;
+    If Stack = Nil Then Exit;
+    Obj := Nil;
+    Try Obj := Stack.LayerObject_V7[LayerId]; Except Obj := Nil; End;
+    If Obj = Nil Then Exit;
+    Nm := '';
+    Try Nm := Obj.Name; Except Nm := ''; End;
+    If Nm <> '' Then Result := Nm;
+End;
+
+Function PCB_MechLayerAt(Index : Integer; Var LayerId : TLayer) : Boolean;
+Begin
+    Result := True;
+    LayerId := eMechanical1;
+    If Index = 1 Then LayerId := eMechanical1
+    Else If Index = 2 Then LayerId := eMechanical2
+    Else If Index = 3 Then LayerId := eMechanical3
+    Else If Index = 4 Then LayerId := eMechanical4
+    Else If Index = 5 Then LayerId := eMechanical5
+    Else If Index = 6 Then LayerId := eMechanical6
+    Else If Index = 7 Then LayerId := eMechanical7
+    Else If Index = 8 Then LayerId := eMechanical8
+    Else If Index = 9 Then LayerId := eMechanical9
+    Else If Index = 10 Then LayerId := eMechanical10
+    Else If Index = 11 Then LayerId := eMechanical11
+    Else If Index = 12 Then LayerId := eMechanical12
+    Else If Index = 13 Then LayerId := eMechanical13
+    Else If Index = 14 Then LayerId := eMechanical14
+    Else If Index = 15 Then LayerId := eMechanical15
+    Else If Index = 16 Then LayerId := eMechanical16
+    Else Result := False;
+End;
+
+Function PCB_ParseMechLayer(Spec : String; Var LayerId : TLayer) : Boolean;
+Var
+    S, NumStr : String;
+    I, N, Digits : Integer;
+Begin
+    Result := False;
+    LayerId := eMechanical1;
+    S := UpperCase(Trim(Spec));
+    If S = '' Then Exit;
+    If Copy(S, 1, 10) = 'MECHANICAL' Then
+        NumStr := Copy(S, 11, Length(S))
+    Else
+        NumStr := S;
+    If (NumStr = '') Or (Length(NumStr) > 2) Then Exit;
+    Digits := 0;
+    N := 0;
+    For I := 1 To Length(NumStr) Do
+    Begin
+        If (NumStr[I] >= '0') And (NumStr[I] <= '9') Then
+        Begin
+            N := N * 10 + (Ord(NumStr[I]) - Ord('0'));
+            Digits := Digits + 1;
+        End
+        Else
+            Exit;
+    End;
+    If (Digits = 0) Or (N < 1) Or (N > 16) Then Exit;
+    Result := PCB_MechLayerAt(N, LayerId);
+End;
+
+Function PCB_GetBoardStatistics(Params : String; RequestId : String) : String;
+Var
+    Err, DocPath : String;
+    Board : IPCB_Board;
+    Iter : IPCB_BoardIterator;
+    Obj : IPCB_Primitive;
+    Track : IPCB_Track;
+    Outline : IPCB_BoardOutline;
+    Stack : IPCB_LayerStack_V7;
+    LayerObj : IPCB_LayerObject_V7;
+    BR : TCoordRect;
+    TrackCount, ViaCount, PadCount, CompCount, FillCount, TextCount : Integer;
+    PolyCount, ConnCount, LayerCount : Integer;
+    TotalLen, DX, DY : Double;
+    WidthMil, HeightMil : Double;
+    BBoxOk : Boolean;
+Begin
+    Board := PCB_ActiveBoard(RequestId, Err);
+    If Board = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+
+    TrackCount := 0; ViaCount := 0; PadCount := 0; CompCount := 0;
+    FillCount := 0; TextCount := 0; PolyCount := 0; ConnCount := 0;
+    TotalLen := 0;
+
+    Iter := Nil;
+    Try Iter := Board.BoardIterator_Create; Except Iter := Nil; End;
+    If Iter = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'ITERATOR_FAILED',
+            'BoardIterator_Create returned nil');
+        Exit;
+    End;
+    Try
+        Iter.AddFilter_ObjectSet(MkSet(eTrackObject, eViaObject, ePadObject,
+            eComponentObject, eFillObject, eTextObject, ePolyObject,
+            eConnectionObject));
+        Iter.AddFilter_LayerSet(AllLayers);
+        Iter.AddFilter_Method(eProcessAll);
+        Obj := Iter.FirstPCBObject;
+        While Obj <> Nil Do
+        Begin
+            If Obj.ObjectId = eTrackObject Then
+            Begin
+                TrackCount := TrackCount + 1;
+                Track := Nil;
+                Try Track := Obj; Except Track := Nil; End;
+                If Track <> Nil Then
+                Begin
+                    DX := 0; DY := 0;
+                    Try DX := CoordToMils(Track.X2) - CoordToMils(Track.X1); Except DX := 0; End;
+                    Try DY := CoordToMils(Track.Y2) - CoordToMils(Track.Y1); Except DY := 0; End;
+                    TotalLen := TotalLen + Sqrt(DX * DX + DY * DY);
+                End;
+            End
+            Else If Obj.ObjectId = eViaObject Then ViaCount := ViaCount + 1
+            Else If Obj.ObjectId = ePadObject Then PadCount := PadCount + 1
+            Else If Obj.ObjectId = eComponentObject Then CompCount := CompCount + 1
+            Else If Obj.ObjectId = eFillObject Then FillCount := FillCount + 1
+            Else If Obj.ObjectId = eTextObject Then TextCount := TextCount + 1
+            Else If Obj.ObjectId = ePolyObject Then PolyCount := PolyCount + 1
+            Else If Obj.ObjectId = eConnectionObject Then ConnCount := ConnCount + 1;
+            Obj := Iter.NextPCBObject;
+        End;
+    Except
+    End;
+    Board.BoardIterator_Destroy(Iter);
+
+    WidthMil := 0;
+    HeightMil := 0;
+    BBoxOk := False;
+    Outline := Nil;
+    Try Outline := Board.BoardOutline; Except Outline := Nil; End;
+    If Outline <> Nil Then
+        Try
+            Outline.Invalidate;
+            Outline.Rebuild;
+            Outline.Validate;
+            BR := Outline.BoundingRectangle;
+            WidthMil := CoordToMils(BR.Right) - CoordToMils(BR.Left);
+            HeightMil := CoordToMils(BR.Top) - CoordToMils(BR.Bottom);
+            BBoxOk := True;
+        Except
+            BBoxOk := False;
+        End;
+
+    LayerCount := 0;
+    Stack := Nil;
+    Try Stack := Board.LayerStack_V7; Except Stack := Nil; End;
+    If Stack <> Nil Then
+        Try
+            LayerObj := Stack.FirstLayer;
+            While LayerObj <> Nil Do
+            Begin
+                LayerCount := LayerCount + 1;
+                LayerObj := Stack.NextLayer(LayerObj);
+            End;
+        Except
+        End;
+
+    DocPath := PCB_FocusedPath;
+    Result := BuildSuccessResponse(RequestId,
+        '{"track_count":' + IntToStr(TrackCount)
+        + ',"via_count":' + IntToStr(ViaCount)
+        + ',"pad_count":' + IntToStr(PadCount)
+        + ',"component_count":' + IntToStr(CompCount)
+        + ',"fill_count":' + IntToStr(FillCount)
+        + ',"text_count":' + IntToStr(TextCount)
+        + ',"polygon_count":' + IntToStr(PolyCount)
+        + ',"unrouted_connections":' + IntToStr(ConnCount)
+        + ',"total_trace_length_mils":' + FloatToJsonStr(TotalLen)
+        + ',"board_width_mils":' + FloatToJsonStr(WidthMil)
+        + ',"board_height_mils":' + FloatToJsonStr(HeightMil)
+        + ',"board_area_sq_mils":' + FloatToJsonStr(WidthMil * HeightMil)
+        + ',"outline_ok":' + BoolToJsonStr(BBoxOk)
+        + ',"layer_count":' + IntToStr(LayerCount)
+        + ',"board_name":"' + EscapeJsonString(ExtractFileName(DocPath)) + '"}');
+End;
+
+Function PCB_GetComponents(Params : String; RequestId : String) : String;
+Var
+    Err, Rows, Row, Designator, CommentStr, Pattern, SrcDesig, LayerStr : String;
+    Board : IPCB_Board;
+    Iter : IPCB_BoardIterator;
+    Comp : IPCB_Component;
+    BBox : TCoordRect;
+    Total, Emitted, Limit : Integer;
+    HeightMils, XMil, YMil : Integer;
+    RotVal : Double;
+    BX1, BY1, BX2, BY2 : Integer;
+Begin
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 2000);
+    If Limit <= 0 Then Limit := 2000;
+
+    Board := PCB_ActiveBoard(RequestId, Err);
+    If Board = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+
+    Rows := '';
+    Total := 0;
+    Emitted := 0;
+    Iter := Nil;
+    Try Iter := Board.BoardIterator_Create; Except Iter := Nil; End;
+    If Iter = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'ITERATOR_FAILED',
+            'BoardIterator_Create returned nil');
+        Exit;
+    End;
+    Try
+        Iter.AddFilter_ObjectSet(MkSet(eComponentObject));
+        Iter.AddFilter_LayerSet(AllLayers);
+        Iter.AddFilter_Method(eProcessAll);
+        Comp := Iter.FirstPCBObject;
+        While Comp <> Nil Do
+        Begin
+            Total := Total + 1;
+            If Emitted < Limit Then
+            Begin
+                Designator := ''; CommentStr := ''; Pattern := '';
+                SrcDesig := ''; LayerStr := ''; HeightMils := 0;
+                XMil := 0; YMil := 0; RotVal := 0;
+                Try Designator := Comp.Name.Text; Except Designator := ''; End;
+                Try CommentStr := Comp.Comment.Text; Except CommentStr := ''; End;
+                Try Pattern := Comp.Pattern; Except Pattern := ''; End;
+                Try SrcDesig := Comp.SourceDesignator; Except SrcDesig := ''; End;
+                Try LayerStr := PCB_LayerName(Board, Comp.Layer); Except LayerStr := ''; End;
+                Try XMil := CoordToMils(Comp.x); Except XMil := 0; End;
+                Try YMil := CoordToMils(Comp.y); Except YMil := 0; End;
+                Try RotVal := Comp.Rotation; Except RotVal := 0; End;
+                Try HeightMils := CoordToMils(Comp.Height); Except HeightMils := 0; End;
+                BX1 := 0; BY1 := 0; BX2 := 0; BY2 := 0;
+                Try
+                    BBox := Comp.BoundingRectangle;
+                    BX1 := CoordToMils(BBox.X1);
+                    BY1 := CoordToMils(BBox.Y1);
+                    BX2 := CoordToMils(BBox.X2);
+                    BY2 := CoordToMils(BBox.Y2);
+                Except
+                End;
+                Row := '{"designator":"' + EscapeJsonString(Designator) + '"'
+                     + ',"comment":"' + EscapeJsonString(CommentStr) + '"'
+                     + ',"x":' + IntToStr(XMil)
+                     + ',"y":' + IntToStr(YMil)
+                     + ',"rotation":' + FloatToJsonStr(RotVal)
+                     + ',"layer":"' + EscapeJsonString(LayerStr) + '"'
+                     + ',"layer_id":' + IntToStr(Ord(Comp.Layer))
+                     + ',"footprint":"' + EscapeJsonString(Pattern) + '"'
+                     + ',"source_designator":"' + EscapeJsonString(SrcDesig) + '"'
+                     + ',"height_mils":' + IntToStr(HeightMils)
+                     + ',"bbox":{"x1":' + IntToStr(BX1)
+                     + ',"y1":' + IntToStr(BY1)
+                     + ',"x2":' + IntToStr(BX2)
+                     + ',"y2":' + IntToStr(BY2)
+                     + ',"width":' + IntToStr(BX2 - BX1)
+                     + ',"height":' + IntToStr(BY2 - BY1) + '}}';
+                If Emitted > 0 Then Rows := Rows + ',';
+                Rows := Rows + Row;
+                Emitted := Emitted + 1;
+            End;
+            Comp := Iter.NextPCBObject;
+        End;
+    Except
+    End;
+    Board.BoardIterator_Destroy(Iter);
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"count":' + IntToStr(Total)
+        + ',"returned":' + IntToStr(Emitted)
+        + ',"limit":' + IntToStr(Limit)
+        + ',"components":[' + Rows + ']}');
+End;
+
+Function PCB_GetLayerStackup(Params : String; RequestId : String) : String;
+Var
+    Err, DocPath, Rows, Row, LayerName, DielectricType : String;
+    Board : IPCB_Board;
+    Stack : IPCB_LayerStack_V7;
+    LayerObj : IPCB_LayerObject_V7;
+    Count : Integer;
+    CopperMils, DielHeight, DielConst : Double;
+    DielSeed : Integer;
+Begin
+    Board := PCB_ActiveBoard(RequestId, Err);
+    If Board = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+
+    Stack := Nil;
+    Try Stack := Board.LayerStack_V7; Except Stack := Nil; End;
+    If Stack = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'NO_STACKUP',
+            'LayerStack_V7 is unavailable for this board');
+        Exit;
+    End;
+
+    Rows := '';
+    Count := 0;
+    LayerObj := Nil;
+    Try LayerObj := Stack.FirstLayer; Except LayerObj := Nil; End;
+    If LayerObj = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'NO_STACKUP',
+            'FirstLayer returned nil');
+        Exit;
+    End;
+    While LayerObj <> Nil Do
+    Begin
+        LayerName := '';
+        DielectricType := 'none';
+        CopperMils := 0;
+        DielHeight := 0;
+        DielConst := 0;
+        DielSeed := 0;
+        Try LayerName := LayerObj.Name; Except LayerName := ''; End;
+        Try CopperMils := LayerObj.CopperThickness / 10000; Except CopperMils := 0; End;
+        Try
+            DielSeed := 1;
+            If LayerObj.Dielectric.DielectricType <> eNoDielectric Then
+            Begin
+                If LayerObj.Dielectric.DielectricType = eCore Then
+                Begin DielectricType := 'Core'; DielSeed := 2; End
+                Else If LayerObj.Dielectric.DielectricType = ePrePreg Then
+                Begin DielectricType := 'PrePreg'; DielSeed := 3; End
+                Else If LayerObj.Dielectric.DielectricType = eSurfaceMaterial Then
+                Begin DielectricType := 'SurfaceMaterial'; DielSeed := 4; End
+                Else
+                Begin DielectricType := 'Other'; DielSeed := 5; End;
+                DielHeight := LayerObj.Dielectric.DielectricHeight / 10000;
+                DielConst := LayerObj.Dielectric.DielectricConstant;
+            End;
+        Except
+            DielSeed := -1;
+        End;
+        Count := Count + 1;
+        Row := '{"name":"' + EscapeJsonString(LayerName) + '"'
+             + ',"order":' + IntToStr(Count)
+             + ',"copper_thickness_mils":' + FloatToJsonStr(CopperMils)
+             + ',"dielectric_type":"' + EscapeJsonString(DielectricType) + '"'
+             + ',"dielectric_seed":' + IntToStr(DielSeed)
+             + ',"dielectric_height_mils":' + FloatToJsonStr(DielHeight)
+             + ',"dielectric_constant":' + FloatToJsonStr(DielConst) + '}';
+        If Count > 1 Then Rows := Rows + ',';
+        Rows := Rows + Row;
+        LayerObj := Stack.NextLayer(LayerObj);
+    End;
+
+    DocPath := PCB_FocusedPath;
+    Result := BuildSuccessResponse(RequestId,
+        '{"layer_count":' + IntToStr(Count)
+        + ',"board_name":"' + EscapeJsonString(ExtractFileName(DocPath)) + '"'
+        + ',"layers":[' + Rows + ']}');
+End;
+
+Function PCB_GetMechLayerNames(Params : String; RequestId : String) : String;
+Var
+    Err, Rows, Row, LayerStr, NameStr, IncludeStr : String;
+    Board : IPCB_Board;
+    Stack : IPCB_LayerStack_V7;
+    LayerObj : IPCB_LayerObject_V7;
+    Lyr : TLayer;
+    Count, DisplayedCount : Integer;
+    Disp, IncludeHidden : Boolean;
+Begin
+    IncludeStr := LowerCase(Trim(ExtractJsonValue(Params, 'include_hidden')));
+    IncludeHidden := (IncludeStr = 'true') Or (IncludeStr = '1');
+
+    Board := PCB_ActiveBoard(RequestId, Err);
+    If Board = Nil Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+
+    Stack := Nil;
+    Try Stack := Board.LayerStack_V7; Except Stack := Nil; End;
+    If Stack = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'NO_STACKUP',
+            'LayerStack_V7 is unavailable for this board');
+        Exit;
+    End;
+
+    Rows := '';
+    Count := 0;
+    DisplayedCount := 0;
+    For Lyr := eMechanical1 To eMechanical16 Do
+    Begin
+        LayerObj := Nil;
+        Try LayerObj := Stack.LayerObject_V7[Lyr]; Except LayerObj := Nil; End;
+        If LayerObj <> Nil Then
+        Begin
+            Disp := False;
+            Try Disp := Board.LayerIsDisplayed[Lyr]; Except Disp := False; End;
+            If Disp Then DisplayedCount := DisplayedCount + 1;
+            If Disp Or IncludeHidden Then
+            Begin
+                NameStr := '';
+                Try NameStr := LayerObj.Name; Except NameStr := ''; End;
+                LayerStr := 'Mechanical' + IntToStr(Ord(Lyr) - Ord(eMechanical1) + 1);
+                Row := '{"layer":"' + EscapeJsonString(LayerStr) + '"'
+                     + ',"name":"' + EscapeJsonString(NameStr) + '"'
+                     + ',"displayed":' + BoolToJsonStr(Disp) + '}';
+                If Count > 0 Then Rows := Rows + ',';
+                Rows := Rows + Row;
+                Count := Count + 1;
+            End;
+        End;
+    End;
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"count":' + IntToStr(Count)
+        + ',"displayed_count":' + IntToStr(DisplayedCount)
+        + ',"include_hidden":' + BoolToJsonStr(IncludeHidden)
+        + ',"mechanical_layers":[' + Rows + ']}');
+End;
+
+Function HandlePCBCommand(Action : String; Params : String; RequestId : String) : String;
+Begin
+    If Action = 'get_board_statistics' Then Result := PCB_GetBoardStatistics(Params, RequestId)
+    Else If Action = 'get_components' Then Result := PCB_GetComponents(Params, RequestId)
+    Else If Action = 'get_layer_stackup' Then Result := PCB_GetLayerStackup(Params, RequestId)
+    Else If Action = 'get_mech_layer_names' Then Result := PCB_GetMechLayerNames(Params, RequestId)
+    Else Result := BuildErrorResponse(RequestId, 'CAPABILITY_DISABLED', 'Query not available');
+End;

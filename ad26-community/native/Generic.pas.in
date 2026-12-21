@@ -1,0 +1,801 @@
+{ Modified for AD26 ad26-community-v1.4.0 distribution. See NOTICE. }
+{ SPDX-License-Identifier: Apache-2.0                                   }
+Function Gen_ObjectTypeOf(Name : String) : Integer;
+Var
+    U : String;
+Begin
+    U := UpperCase(Name);
+    If (U = '') Or (U = 'COMPONENT') Or (U = 'COMP') Or (U = 'PART') Or
+       (U = 'SCH_COMPONENT') Or (U = 'ESCOMPONENT') Then
+        Result := eSchComponent
+    Else If (U = 'TEXT') Or (U = 'TEXTOBJECT') Or (U = 'WIRE') Or (U = 'NETLABEL') Or
+            (U = 'PORT') Or (U = 'PIN') Or (U = 'TRACK') Or (U = 'POLYGON') Then
+        Result := -2          { recognised but not ported }
+    Else
+        Result := -1;         { unknown }
+End;
+
+Function Gen_WantProp(PropsStr, Name : String) : Boolean;
+Begin
+    If PropsStr = '' Then Result := True
+    Else Result := Pos(UpperCase(Name), UpperCase(PropsStr)) > 0;
+End;
+
+Procedure Gen_AppendSchDoc(SchDoc : ISch_Document; DocPath, FilterStr, PropsStr : String;
+                           Limit : Integer; Var Data : String; Var First : Boolean;
+                           Var Count : Integer);
+Var
+    Iter : ISch_Iterator;
+    Obj : ISch_Component;
+    Uid, Desig, Comment, LibRef : String;
+    LocX, LocY : Integer;
+    Item : String;
+Begin
+    If SchDoc = Nil Then Exit;
+    Iter := SchDoc.SchIterator_Create;
+    If Iter = Nil Then Exit;
+    Try
+        Iter.AddFilter_ObjectSet(MkSet(eSchComponent));
+        Obj := Iter.FirstSchObject;
+        While Obj <> Nil Do
+        Begin
+            If Count >= Limit Then Break;
+            Desig := '';
+            Try Desig := Obj.Designator.Text; Except Desig := ''; End;
+            If (FilterStr = '') Or (Pos(UpperCase(FilterStr), UpperCase(Desig)) > 0) Then
+            Begin
+                Uid := '';
+                Try Uid := Obj.UniqueId; Except Uid := ''; End;
+                Comment := '';
+                Try Comment := Obj.Comment.Text; Except Comment := ''; End;
+                LibRef := '';
+                Try LibRef := Obj.LibReference; Except LibRef := ''; End;
+                LocX := 0;
+                Try LocX := Obj.Location.X; Except LocX := 0; End;
+                LocY := 0;
+                Try LocY := Obj.Location.Y; Except LocY := 0; End;
+
+                Item := '{"_doc":"' + EscapeJsonString(DocPath) + '"';
+                If Gen_WantProp(PropsStr, 'UniqueId') Then
+                    Item := Item + ',"UniqueId":"' + EscapeJsonString(Uid) + '"';
+                If Gen_WantProp(PropsStr, 'Designator') Then
+                    Item := Item + ',"Designator":"' + EscapeJsonString(Desig) + '"';
+                If Gen_WantProp(PropsStr, 'Comment') Then
+                    Item := Item + ',"Comment":"' + EscapeJsonString(Comment) + '"';
+                If Gen_WantProp(PropsStr, 'LibReference') Then
+                    Item := Item + ',"LibReference":"' + EscapeJsonString(LibRef) + '"';
+                If Gen_WantProp(PropsStr, 'Location.X') Then
+                    Item := Item + ',"Location.X":' + IntToStr(LocX);
+                If Gen_WantProp(PropsStr, 'Location.Y') Then
+                    Item := Item + ',"Location.Y":' + IntToStr(LocY);
+                Item := Item + '}';
+
+                If Not First Then Data := Data + ',';
+                First := False;
+                Data := Data + Item;
+                Inc(Count);
+            End;
+            Obj := Iter.NextSchObject;
+        End;
+    Finally
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+End;
+
+Function Gen_QueryObjects(Params : String; RequestId : String) : String;
+Var
+    Scope, ObjTypeStr, FilterStr, PropsStr, ScopePath : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    SchDoc : ISch_Document;
+    Data, Skipped, FullPath, DocKind, ActiveDocPath : String;
+    ObjTypeInt, Limit, Count, SkippedCount, I : Integer;
+    First : Boolean;
+Begin
+    Scope := ExtractJsonValue(Params, 'scope');
+    ObjTypeStr := ExtractJsonValue(Params, 'object_type');
+    FilterStr := ExtractJsonValue(Params, 'filter');
+    PropsStr := ExtractJsonValue(Params, 'properties');
+    ScopePath := StringReplace(ExtractJsonValue(Params, 'path'), '\\', '\', -1);
+    If Scope = '' Then Scope := 'active';
+
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 500);
+    If Limit <= 0 Then Limit := 500;
+
+    ObjTypeInt := Gen_ObjectTypeOf(ObjTypeStr);
+    If ObjTypeInt = -2 Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'CAPABILITY_DISABLED',
+            'object_type not ported yet: only schematic components are supported');
+        Exit;
+    End;
+    If ObjTypeInt = -1 Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'INVALID_TYPE',
+            'Unknown object type: ' + ObjTypeStr);
+        Exit;
+    End;
+
+    Data := '[';
+    Skipped := '[';
+    First := True;
+    Count := 0;
+    SkippedCount := 0;
+
+    If Scope = 'active' Then
+    Begin
+        SchDoc := SchServer.GetCurrentSchDocument;
+        If SchDoc = Nil Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NO_SCHEMATIC',
+                'No schematic document is active; open or activate one first');
+            Exit;
+        End;
+        { scope=active carries no path parameter, but _doc must still identify   }
+        { the document: it appeared in 286 of 301 real responses. Probe 05b      }
+        { proved SchDoc.DocumentName returns the full path.                      }
+        ActiveDocPath := '';
+        Try ActiveDocPath := SchDoc.DocumentName; Except ActiveDocPath := ''; End;
+        Gen_AppendSchDoc(SchDoc, ActiveDocPath, FilterStr, PropsStr, Limit, Data, First, Count);
+    End
+    Else If Scope = 'doc' Then
+    Begin
+        If ScopePath = '' Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'MISSING_PARAMS', 'scope=doc requires path');
+            Exit;
+        End;
+        SchDoc := Nil;
+        Try SchDoc := SchServer.GetSchDocumentByPath(ScopePath); Except SchDoc := Nil; End;
+        If SchDoc = Nil Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NOT_LOADED',
+                'Schematic not loaded in the editor: ' + ScopePath);
+            Exit;
+        End;
+        Gen_AppendSchDoc(SchDoc, ScopePath, FilterStr, PropsStr, Limit, Data, First, Count);
+    End
+    Else If Scope = 'project' Then
+    Begin
+        Workspace := GetWorkspace;
+        If Workspace = Nil Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NO_WORKSPACE', 'No workspace');
+            Exit;
+        End;
+        If ScopePath <> '' Then
+            Project := FindProjectByPath(Workspace, ScopePath)
+        Else
+            Project := Workspace.DM_FocusedProject;
+        If Project = Nil Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NO_PROJECT', 'No project found');
+            Exit;
+        End;
+
+        For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+        Begin
+            If Count >= Limit Then Break;
+            Doc := Project.DM_LogicalDocuments(I);
+            If Doc <> Nil Then
+            Begin
+                DocKind := '';
+                Try DocKind := UpperCase(Doc.DM_DocumentKind); Except DocKind := ''; End;
+                If DocKind = 'SCH' Then
+                Begin
+                    FullPath := '';
+                    Try FullPath := Doc.DM_FullPath; Except FullPath := Doc.DM_FileName; End;
+                    If FullPath = '' Then FullPath := Doc.DM_FileName;
+                    SchDoc := Nil;
+                    Try SchDoc := SchServer.GetSchDocumentByPath(FullPath); Except SchDoc := Nil; End;
+                    If SchDoc = Nil Then
+                    Begin
+                        If SkippedCount > 0 Then Skipped := Skipped + ',';
+                        Skipped := Skipped + '"' + EscapeJsonString(FullPath) + '"';
+                        Inc(SkippedCount);
+                    End
+                    Else
+                        Gen_AppendSchDoc(SchDoc, FullPath, FilterStr, PropsStr, Limit, Data, First, Count);
+                End;
+            End;
+        End;
+    End
+    Else
+    Begin
+        Result := BuildErrorResponse(RequestId, 'INVALID_SCOPE',
+            'Unknown scope: ' + Scope + ' (expected active, doc or project)');
+        Exit;
+    End;
+
+    Data := Data + ']';
+    Skipped := Skipped + ']';
+    Result := BuildSuccessResponse(RequestId,
+        '{"objects":' + Data + ',"count":' + IntToStr(Count)
+        + ',"limit":' + IntToStr(Limit)
+        + ',"scope":"' + EscapeJsonString(Scope) + '"'
+        + ',"object_type":"component"'
+        + ',"skipped_docs":' + Skipped
+        + ',"skipped_count":' + IntToStr(SkippedCount) + '}');
+End;
+
+Function Gen_UnescPath(P : String) : String;
+Begin
+    Result := StringReplace(P, '\\', '\', -1);
+End;
+
+Procedure Gen_ParseScope(Params : String; Var ScopeKind, ScopePath : String);
+Var
+    Raw, InnerType, InnerPath : String;
+Begin
+    ScopeKind := '';
+    ScopePath := '';
+    Raw := Trim(ExtractJsonValue(Params, 'scope'));
+    If (Raw <> '') And (Copy(Raw, 1, 1) = '{') Then
+    Begin
+        InnerType := ExtractJsonValue(Raw, 'type');
+        InnerPath := ExtractJsonValue(Raw, 'file_path');
+        ScopeKind := InnerType;
+        ScopePath := Gen_UnescPath(InnerPath);
+    End
+    Else
+    Begin
+        ScopeKind := Raw;
+        ScopePath := Gen_UnescPath(ExtractJsonValue(Params, 'path'));
+        If ScopePath = '' Then
+            ScopePath := Gen_UnescPath(ExtractJsonValue(Params, 'file_path'));
+    End;
+    ScopeKind := LowerCase(Trim(ScopeKind));
+    { A path with no explicit scope means THAT document. Without this line the   }
+    { path was silently ignored and the ACTIVE document was written instead,     }
+    { which with two projects open is the difference between the copy and the    }
+    { user's real sheet - and it made path_guard inspect the wrong document.     }
+    If (ScopeKind = '') And (ScopePath <> '') Then ScopeKind := 'doc';
+    If (ScopeKind = '') Or (ScopeKind = 'active') Then ScopeKind := 'active_doc';
+End;
+
+Function Gen_TargetDoc(Params : String; RequestId : String; ScopeKind, ScopePath : String;
+                       Var SchDoc : ISch_Document; Var DocPath : String) : String;
+Begin
+    Result := '';
+    SchDoc := Nil;
+    DocPath := '';
+    If ScopeKind = 'active_doc' Then
+    Begin
+        SchDoc := SchServer.GetCurrentSchDocument;
+        If SchDoc = Nil Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NO_SCHEMATIC',
+                'No schematic document is active; pass scope=doc and path instead');
+            Exit;
+        End;
+        Try DocPath := SchDoc.DocumentName; Except DocPath := ''; End;
+        Exit;
+    End;
+    If ScopeKind = 'doc' Then
+    Begin
+        If ScopePath = '' Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'MISSING_PARAMS',
+                'scope=doc requires path (absolute .SchDoc path)');
+            Exit;
+        End;
+        Try SchDoc := SchServer.GetSchDocumentByPath(ScopePath); Except SchDoc := Nil; End;
+        If SchDoc = Nil Then
+        Begin
+            Result := BuildErrorResponse(RequestId, 'NOT_LOADED',
+                'Schematic not loaded in the editor: ' + ScopePath);
+            Exit;
+        End;
+        DocPath := ScopePath;
+        Exit;
+    End;
+    Result := BuildErrorResponse(RequestId, 'INVALID_SCOPE',
+        'Unknown scope for a write command: ' + ScopeKind + ' (expected active, doc or project)');
+End;
+
+Function Gen_PathGuardOk(Params : String; DocPath : String) : Boolean;
+Var
+    Guard : String;
+Begin
+    Result := True;
+    Guard := Gen_UnescPath(ExtractJsonValue(Params, 'path_guard'));
+    If Guard = '' Then Exit;
+    If Length(DocPath) < Length(Guard) Then
+    Begin
+        Result := False;
+        Exit;
+    End;
+    If UpperCase(Copy(DocPath, 1, Length(Guard))) <> UpperCase(Guard) Then
+        Result := False;
+End;
+
+Function Gen_SchGeometry(Params : String; RequestId : String) : String;
+Var
+    ScopeKind, ScopePath, DocPath, Err : String;
+    SchDoc : ISch_Document;
+    Iter, PinIter, EntryIter : ISch_Iterator;
+    Obj, Sub : ISch_GraphicalObject;
+    Comp : ISch_Component;
+    Pin : ISch_Pin;
+    Wire, Bus : ISch_Wire;
+    NL : ISch_NetLabel;
+    Port : ISch_Port;
+    Power : ISch_PowerObject;
+    Junct : ISch_Junction;
+    SheetSym : ISch_SheetSymbol;
+    SheetEntry : ISch_SheetEntry;
+    Loc, Vert : TLocation;
+    BBox : TCoordRect;
+    Limit : Integer;
+    CompN, PinN, WireN, BusN, NLN, PortN, PowerN, JunctN, SymN, EntryN : Integer;
+    CompRows, PinRows, WireRows, BusRows, NLRows, PortRows, PowerRows : String;
+    JunctRows, SymRows, EntryRows : String;
+    Row, Desig, Txt, Nm : String;
+    VCount, X1, Y1, X2, Y2 : Integer;
+    Truncated : Boolean;
+Begin
+    Gen_ParseScope(Params, ScopeKind, ScopePath);
+    If ScopeKind = 'project' Then ScopeKind := 'doc';
+    Err := Gen_TargetDoc(Params, RequestId, ScopeKind, ScopePath, SchDoc, DocPath);
+    If Err <> '' Then
+    Begin
+        Result := Err;
+        Exit;
+    End;
+    If Not Gen_PathGuardOk(Params, DocPath) Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'PATH_GUARD_BLOCKED',
+            'Target document is outside path_guard: ' + DocPath);
+        Exit;
+    End;
+
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 200);
+    If Limit <= 0 Then Limit := 200;
+    Truncated := False;
+    CompN := 0; PinN := 0; WireN := 0; BusN := 0; NLN := 0;
+    PortN := 0; PowerN := 0; JunctN := 0; SymN := 0; EntryN := 0;
+    CompRows := ''; PinRows := ''; WireRows := ''; BusRows := ''; NLRows := '';
+    PortRows := ''; PowerRows := ''; JunctRows := ''; SymRows := ''; EntryRows := '';
+
+    { ---------------- components and their pins ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(eSchComponent));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                CompN := CompN + 1;
+                Comp := Nil;
+                If Obj.ObjectId = eSchComponent Then Comp := Obj;
+                If Comp <> Nil Then
+                Begin
+                    Desig := '';
+                    Try Desig := Comp.Designator.Text; Except Desig := ''; End;
+                    If CompN <= Limit Then
+                    Begin
+                        Nm := '';
+                        Try Nm := Comp.LibReference; Except Nm := ''; End;
+                        X1 := 0; Y1 := 0; X2 := 0; Y2 := 0;
+                        Try
+                            BBox := Comp.BoundingRectangle;
+                            X1 := CoordToMils(BBox.X1);
+                            Y1 := CoordToMils(BBox.Y1);
+                            X2 := CoordToMils(BBox.X2);
+                            Y2 := CoordToMils(BBox.Y2);
+                        Except
+                        End;
+                        Row := '{"designator":"' + EscapeJsonString(Desig) + '"'
+                             + ',"lib_reference":"' + EscapeJsonString(Nm) + '"';
+                        Try Row := Row + ',"orientation":' + IntToStr(Comp.Orientation);
+                        Except End;
+                        Try Row := Row + ',"is_mirrored":' + BoolToJsonStr(Comp.IsMirrored);
+                        Except End;
+                        Try
+                            Loc := Comp.Location;
+                            Row := Row + ',"x":' + IntToStr(CoordToMils(Loc.X))
+                                 + ',"y":' + IntToStr(CoordToMils(Loc.Y));
+                        Except End;
+                        Row := Row + ',"bbox":{"x1":' + IntToStr(X1)
+                             + ',"y1":' + IntToStr(Y1)
+                             + ',"x2":' + IntToStr(X2)
+                             + ',"y2":' + IntToStr(Y2) + '}}';
+                        If CompRows <> '' Then CompRows := CompRows + ',';
+                        CompRows := CompRows + Row;
+                    End;
+
+                    PinIter := Nil;
+                    Try PinIter := Comp.SchIterator_Create; Except PinIter := Nil; End;
+                    If PinIter <> Nil Then
+                    Begin
+                        Try
+                            PinIter.AddFilter_ObjectSet(MkSet(ePin));
+                            Sub := PinIter.FirstSchObject;
+                            While Sub <> Nil Do
+                            Begin
+                                PinN := PinN + 1;
+                                Pin := Nil;
+                                Try Pin := Sub; Except Pin := Nil; End;
+                                If (Pin <> Nil) And (PinN <= Limit) Then
+                                Begin
+                                    Row := '{"component":"' + EscapeJsonString(Desig) + '"';
+                                    Try Row := Row + ',"designator":"' + EscapeJsonString(Pin.Designator) + '"'; Except End;
+                                    Try Row := Row + ',"name":"' + EscapeJsonString(Pin.Name) + '"'; Except End;
+                                    Try Row := Row + ',"electrical":' + IntToStr(Ord(Pin.Electrical)); Except End;
+                                    Try Row := Row + ',"length_mils":' + IntToStr(CoordToMils(Pin.PinLength)); Except End;
+                                    Try Row := Row + ',"orientation":' + IntToStr(Pin.Orientation); Except End;
+                                    Try
+                                        Loc := Pin.Location;
+                                        Row := Row + ',"x":' + IntToStr(CoordToMils(Loc.X))
+                                             + ',"y":' + IntToStr(CoordToMils(Loc.Y));
+                                    Except End;
+                                    Row := Row + '}';
+                                    If PinRows <> '' Then PinRows := PinRows + ',';
+                                    PinRows := PinRows + Row;
+                                End;
+                                Sub := PinIter.NextSchObject;
+                            End;
+                        Except
+                        End;
+                        Comp.SchIterator_Destroy(PinIter);
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If CompN > Limit Then Truncated := True;
+    If PinN > Limit Then Truncated := True;
+
+    { ---------------- wires ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(eWire));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                WireN := WireN + 1;
+                If WireN <= Limit Then
+                Begin
+                    Wire := Nil;
+                    Try Wire := Obj; Except Wire := Nil; End;
+                    If Wire <> Nil Then
+                    Begin
+                        VCount := 0;
+                        Try VCount := Wire.GetState_VerticesCount; Except VCount := 0; End;
+                        Row := '{"vertices":' + IntToStr(VCount);
+                        If VCount > 0 Then
+                            Try
+                                Vert := Wire.GetState_Vertex(1);
+                                Row := Row + ',"x1":' + IntToStr(CoordToMils(Vert.X))
+                                     + ',"y1":' + IntToStr(CoordToMils(Vert.Y));
+                            Except End;
+                        If VCount > 1 Then
+                            Try
+                                Vert := Wire.GetState_Vertex(VCount);
+                                Row := Row + ',"x2":' + IntToStr(CoordToMils(Vert.X))
+                                     + ',"y2":' + IntToStr(CoordToMils(Vert.Y));
+                            Except End;
+                        Row := Row + '}';
+                        If WireRows <> '' Then WireRows := WireRows + ',';
+                        WireRows := WireRows + Row;
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If WireN > Limit Then Truncated := True;
+
+    { ---------------- buses ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(eBus));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                BusN := BusN + 1;
+                If BusN <= Limit Then
+                Begin
+                    Bus := Nil;
+                    Try Bus := Obj; Except Bus := Nil; End;
+                    If Bus <> Nil Then
+                    Begin
+                        VCount := 0;
+                        Try VCount := Bus.GetState_VerticesCount; Except VCount := 0; End;
+                        Row := '{"vertices":' + IntToStr(VCount);
+                        If VCount > 0 Then
+                            Try
+                                Vert := Bus.GetState_Vertex(1);
+                                Row := Row + ',"x1":' + IntToStr(CoordToMils(Vert.X))
+                                     + ',"y1":' + IntToStr(CoordToMils(Vert.Y));
+                            Except End;
+                        Row := Row + '}';
+                        If BusRows <> '' Then BusRows := BusRows + ',';
+                        BusRows := BusRows + Row;
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If BusN > Limit Then Truncated := True;
+
+    { ---------------- net labels ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(eNetLabel));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                NLN := NLN + 1;
+                If NLN <= Limit Then
+                Begin
+                    NL := Nil;
+                    Try NL := Obj; Except NL := Nil; End;
+                    If NL <> Nil Then
+                    Begin
+                        Txt := '';
+                        Try Txt := NL.Text; Except Txt := ''; End;
+                        Row := '{"text":"' + EscapeJsonString(Txt) + '"';
+                        Try Row := Row + ',"orientation":' + IntToStr(NL.Orientation); Except End;
+                        Try
+                            Loc := NL.Location;
+                            Row := Row + ',"x":' + IntToStr(CoordToMils(Loc.X))
+                                 + ',"y":' + IntToStr(CoordToMils(Loc.Y));
+                        Except End;
+                        Row := Row + '}';
+                        If NLRows <> '' Then NLRows := NLRows + ',';
+                        NLRows := NLRows + Row;
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If NLN > Limit Then Truncated := True;
+
+    { ---------------- ports ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(ePort));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                PortN := PortN + 1;
+                If PortN <= Limit Then
+                Begin
+                    Port := Nil;
+                    Try Port := Obj; Except Port := Nil; End;
+                    If Port <> Nil Then
+                    Begin
+                        Nm := '';
+                        Try Nm := Port.Name; Except Nm := ''; End;
+                        Row := '{"name":"' + EscapeJsonString(Nm) + '"';
+                        Try Row := Row + ',"io_type":' + IntToStr(Port.IOType); Except End;
+                        Try Row := Row + ',"width_mils":' + IntToStr(CoordToMils(Port.Width)); Except End;
+                        Try
+                            Loc := Port.Location;
+                            Row := Row + ',"x":' + IntToStr(CoordToMils(Loc.X))
+                                 + ',"y":' + IntToStr(CoordToMils(Loc.Y));
+                        Except End;
+                        Row := Row + '}';
+                        If PortRows <> '' Then PortRows := PortRows + ',';
+                        PortRows := PortRows + Row;
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If PortN > Limit Then Truncated := True;
+
+    { ---------------- power ports ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(ePowerObject));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                PowerN := PowerN + 1;
+                If PowerN <= Limit Then
+                Begin
+                    Power := Nil;
+                    Try Power := Obj; Except Power := Nil; End;
+                    If Power <> Nil Then
+                    Begin
+                        Txt := '';
+                        Try Txt := Power.Text; Except Txt := ''; End;
+                        Row := '{"text":"' + EscapeJsonString(Txt) + '"';
+                        Try Row := Row + ',"style":' + IntToStr(Ord(Power.Style)); Except End;
+                        Try Row := Row + ',"orientation":' + IntToStr(Power.Orientation); Except End;
+                        Try
+                            Loc := Power.Location;
+                            Row := Row + ',"x":' + IntToStr(CoordToMils(Loc.X))
+                                 + ',"y":' + IntToStr(CoordToMils(Loc.Y));
+                        Except End;
+                        Row := Row + '}';
+                        If PowerRows <> '' Then PowerRows := PowerRows + ',';
+                        PowerRows := PowerRows + Row;
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If PowerN > Limit Then Truncated := True;
+
+    { ---------------- junctions ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(eJunction));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                JunctN := JunctN + 1;
+                If JunctN <= Limit Then
+                Begin
+                    Junct := Nil;
+                    Try Junct := Obj; Except Junct := Nil; End;
+                    If Junct <> Nil Then
+                    Begin
+                        X1 := 0; Y1 := 0;
+                        Try
+                            Loc := Junct.Location;
+                            X1 := CoordToMils(Loc.X);
+                            Y1 := CoordToMils(Loc.Y);
+                        Except
+                        End;
+                        Row := '{"x":' + IntToStr(X1) + ',"y":' + IntToStr(Y1) + '}';
+                        If JunctRows <> '' Then JunctRows := JunctRows + ',';
+                        JunctRows := JunctRows + Row;
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If JunctN > Limit Then Truncated := True;
+
+    { ---------------- sheet symbols and their entries ---------------- }
+    Iter := SchDoc.SchIterator_Create;
+    If Iter <> Nil Then
+    Begin
+        Try
+            Iter.AddFilter_ObjectSet(MkSet(eSheetSymbol));
+            Obj := Iter.FirstSchObject;
+            While Obj <> Nil Do
+            Begin
+                SymN := SymN + 1;
+                SheetSym := Nil;
+                Try SheetSym := Obj; Except SheetSym := Nil; End;
+                If SheetSym <> Nil Then
+                Begin
+                    If SymN <= Limit Then
+                    Begin
+                        X1 := 0; Y1 := 0;
+                        Row := '{"index":' + IntToStr(SymN);
+                        Try Row := Row + ',"width_mils":' + IntToStr(CoordToMils(SheetSym.XSize))
+                                 + ',"height_mils":' + IntToStr(CoordToMils(SheetSym.YSize)); Except End;
+                        Try
+                            Loc := SheetSym.Location;
+                            X1 := CoordToMils(Loc.X);
+                            Y1 := CoordToMils(Loc.Y);
+                        Except
+                        End;
+                        Row := Row + ',"x":' + IntToStr(X1) + ',"y":' + IntToStr(Y1) + '}';
+                        If SymRows <> '' Then SymRows := SymRows + ',';
+                        SymRows := SymRows + Row;
+                    End;
+
+                    EntryIter := Nil;
+                    Try EntryIter := SheetSym.SchIterator_Create; Except EntryIter := Nil; End;
+                    If EntryIter <> Nil Then
+                    Begin
+                        Try
+                            EntryIter.AddFilter_ObjectSet(MkSet(eSheetEntry));
+                            Sub := EntryIter.FirstSchObject;
+                            While Sub <> Nil Do
+                            Begin
+                                EntryN := EntryN + 1;
+                                SheetEntry := Nil;
+                                Try SheetEntry := Sub; Except SheetEntry := Nil; End;
+                                If (SheetEntry <> Nil) And (EntryN <= Limit) Then
+                                Begin
+                                    X1 := 0; Y1 := 0;
+                                    Try
+                                        Loc := SheetEntry.Location;
+                                        X1 := CoordToMils(Loc.X);
+                                        Y1 := CoordToMils(Loc.Y);
+                                    Except
+                                    End;
+                                    Row := '{"sheet_index":' + IntToStr(SymN);
+                                    Try Row := Row + ',"name":"' + EscapeJsonString(SheetEntry.Name) + '"'; Except End;
+                                    Try Row := Row + ',"io_type":' + IntToStr(SheetEntry.IOType); Except End;
+                                    Try Row := Row + ',"side":' + IntToStr(SheetEntry.Side); Except End;
+                                    Row := Row + ',"x":' + IntToStr(X1) + ',"y":' + IntToStr(Y1) + '}';
+                                    If EntryRows <> '' Then EntryRows := EntryRows + ',';
+                                    EntryRows := EntryRows + Row;
+                                End;
+                                Sub := EntryIter.NextSchObject;
+                            End;
+                        Except
+                        End;
+                        SheetSym.SchIterator_Destroy(EntryIter);
+                    End;
+                End;
+                Obj := Iter.NextSchObject;
+            End;
+        Except
+        End;
+        SchDoc.SchIterator_Destroy(Iter);
+    End;
+    If SymN > Limit Then Truncated := True;
+    If EntryN > Limit Then Truncated := True;
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"doc":"' + EscapeJsonString(DocPath) + '"'
+        + ',"coordinate_unit":"mil"'
+        + ',"limit":' + IntToStr(Limit)
+        + ',"truncated":' + BoolToJsonStr(Truncated)
+        + ',"counts":{"components":' + IntToStr(CompN)
+        + ',"pins":' + IntToStr(PinN)
+        + ',"wires":' + IntToStr(WireN)
+        + ',"buses":' + IntToStr(BusN)
+        + ',"net_labels":' + IntToStr(NLN)
+        + ',"ports":' + IntToStr(PortN)
+        + ',"power_ports":' + IntToStr(PowerN)
+        + ',"junctions":' + IntToStr(JunctN)
+        + ',"sheet_symbols":' + IntToStr(SymN)
+        + ',"sheet_entries":' + IntToStr(EntryN) + '}'
+        + ',"unsupported_kinds":["arc","bezier","ellipse","elliptical_arc",'
+        + '"line","rectangle","round_rectangle","polygon","polyline","image"]'
+        + ',"components":[' + CompRows + ']'
+        + ',"pins":[' + PinRows + ']'
+        + ',"wires":[' + WireRows + ']'
+        + ',"buses":[' + BusRows + ']'
+        + ',"net_labels":[' + NLRows + ']'
+        + ',"ports":[' + PortRows + ']'
+        + ',"power_ports":[' + PowerRows + ']'
+        + ',"junctions":[' + JunctRows + ']'
+        + ',"sheet_symbols":[' + SymRows + ']'
+        + ',"sheet_entries":[' + EntryRows + ']}');
+End;
+
+Function HandleGenericCommand(Action : String; Params : String; RequestId : String) : String;
+Var
+    U : String;
+Begin
+    U := UpperCase(Action);
+    If U = 'QUERY_OBJECTS' Then Result := Gen_QueryObjects(Params, RequestId)
+    Else If U = 'GET_SCH_GEOMETRY' Then Result := Gen_SchGeometry(Params, RequestId)
+    Else Result := BuildErrorResponse(RequestId, 'CAPABILITY_DISABLED', 'Query not available');
+End;

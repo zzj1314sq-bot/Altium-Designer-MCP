@@ -1,0 +1,646 @@
+{ Modified for AD26 ad26-community-v1.4.0 distribution. See NOTICE. }
+{ SPDX-License-Identifier: Apache-2.0                                   }
+{ Copyright (c) 2026 George Saliba <george.saliba@salitronic.com>       }
+Function DirOfFile(Path : String) : String;
+Var Name : String;
+Begin
+    Result := '';
+    If Path = '' Then Exit;
+    Name := ExtractFileName(Path);
+    If Length(Path) > Length(Name) Then
+        Result := Copy(Path, 1, Length(Path) - Length(Name));
+End;
+
+Function ProjectKind(FullPath : String) : String;
+Var
+    P : String;
+Begin
+    P := UpperCase(FullPath);
+    If P = 'FREE DOCUMENTS' Then
+        Result := 'free'
+    Else If Length(P) > 7 Then
+    Begin
+        If Copy(P, Length(P) - 6, 7) = '.PRJSCR' Then Result := 'script' Else Result := 'pcb';
+    End
+    Else Result := 'pcb';
+End;
+
+Function FindProjectByPath(Workspace : IWorkspace; ProjectPath : String) : IProject;
+Var
+    I : Integer;
+    Proj : IProject;
+Begin
+    Result := Nil;
+    If Workspace = Nil Then Exit;
+    For I := 0 To Workspace.DM_ProjectCount - 1 Do
+    Begin
+        Proj := Workspace.DM_Projects(I);
+        If Proj <> Nil Then
+        Begin
+            If UpperCase(Proj.DM_ProjectFullPath) = UpperCase(ProjectPath) Then
+            Begin
+                Result := Proj;
+                Exit;
+            End;
+        End;
+    End;
+End;
+
+Function BusinessCount(Workspace : IWorkspace) : Integer;
+Var
+    I : Integer;
+    Proj : IProject;
+Begin
+    Result := 0;
+    If Workspace = Nil Then Exit;
+    For I := 0 To Workspace.DM_ProjectCount - 1 Do
+    Begin
+        Proj := Workspace.DM_Projects(I);
+        If Proj <> Nil Then
+        Begin
+            If ProjectKind(Proj.DM_ProjectFullPath) = 'pcb' Then Inc(Result);
+        End;
+    End;
+End;
+
+Function BusinessFirst(Workspace : IWorkspace) : IProject;
+Var
+    I : Integer;
+    Proj : IProject;
+Begin
+    Result := Nil;
+    If Workspace = Nil Then Exit;
+    For I := 0 To Workspace.DM_ProjectCount - 1 Do
+    Begin
+        Proj := Workspace.DM_Projects(I);
+        If Proj <> Nil Then
+        Begin
+            If ProjectKind(Proj.DM_ProjectFullPath) = 'pcb' Then
+            Begin
+                Result := Proj;
+                Exit;
+            End;
+        End;
+    End;
+End;
+
+Function Proj_GetOpenProjects(RequestId : String) : String;
+Var
+    Workspace : IWorkspace;
+    I, Business : Integer;
+    Data, FullPath, Kind : String;
+    First : Boolean;
+    Proj : IProject;
+Begin
+    Workspace := GetWorkspace;
+    If Workspace = Nil Then Begin Result := BuildErrorResponse(RequestId, 'NO_WORKSPACE', 'No workspace'); Exit; End;
+
+    Data := '[';
+    First := True;
+    Business := 0;
+    For I := 0 To Workspace.DM_ProjectCount - 1 Do
+    Begin
+        Proj := Workspace.DM_Projects(I);
+        If Proj <> Nil Then
+        Begin
+            FullPath := Proj.DM_ProjectFullPath;
+            Kind := ProjectKind(FullPath);
+            If Kind = 'pcb' Then Inc(Business);
+            If Not First Then Data := Data + ',';
+            First := False;
+            Data := Data + '{"project_path":"' + EscapeJsonString(FullPath) + '"';
+            Data := Data + ',"project_name":"' + EscapeJsonString(ExtractFileName(FullPath)) + '"';
+            Data := Data + ',"kind":"' + Kind + '"';
+            Data := Data + ',"document_count":' + IntToStr(Proj.DM_LogicalDocumentCount) + '}';
+        End;
+    End;
+    Data := Data + ']';
+
+    Result := BuildSuccessResponse(RequestId, '{"projects":' + Data + ',"count":' + IntToStr(Workspace.DM_ProjectCount) + ',"business_count":' + IntToStr(Business) + ',"path_encoding":"json-unicode"}');
+End;
+
+Function ResolveOrError(Workspace : IWorkspace; ProjectPath : String; RequestId : String; Var Error : String) : IProject;
+Var
+    Business : Integer;
+Begin
+    Error := '';
+    Result := Nil;
+    If Workspace = Nil Then
+    Begin
+        Error := BuildErrorResponse(RequestId, 'NO_WORKSPACE', 'No workspace');
+        Exit;
+    End;
+
+    If ProjectPath <> '' Then
+    Begin
+        Result := FindProjectByPath(Workspace, ProjectPath);
+        If Result = Nil Then
+            Error := BuildErrorResponse(RequestId, 'PROJECT_NOT_FOUND', 'No open project matches project_path');
+        Exit;
+    End;
+
+    Business := BusinessCount(Workspace);
+    If Business = 0 Then
+    Begin
+        Error := BuildErrorResponse(RequestId, 'NO_PROJECT', 'No design project (.PrjPcb) is open');
+        Exit;
+    End;
+    If Business > 1 Then
+    Begin
+        Error := BuildErrorResponseDetailed(RequestId, 'AMBIGUOUS_PROJECT',
+            'Several design projects are open; pass project_path explicitly',
+            '{"open_projects":' + IntToStr(Business) + '}');
+        Exit;
+    End;
+    Result := BusinessFirst(Workspace);
+    If Result = Nil Then
+        Error := BuildErrorResponse(RequestId, 'NO_PROJECT', 'No design project (.PrjPcb) is open');
+End;
+
+Function Proj_GetProjectPath(Params : String; RequestId : String) : String;
+Var
+    Workspace : IWorkspace;
+    Project : IProject;
+    ProjectPath, FullPath, Error : String;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    Workspace := GetWorkspace;
+    Project := ResolveOrError(Workspace, ProjectPath, RequestId, Error);
+    If Project = Nil Then Begin Result := Error; Exit; End;
+
+    FullPath := Project.DM_ProjectFullPath;
+    Result := BuildSuccessResponse(RequestId,
+        '{"project_path":"' + EscapeJsonString(FullPath) + '"' +
+        ',"project_dir":"' + EscapeJsonString(DirOfFile(FullPath)) + '"' +
+        ',"project_name":"' + EscapeJsonString(ExtractFileName(FullPath)) + '"' +
+        ',"kind":"' + ProjectKind(FullPath) + '"' +
+        ',"path_encoding":"json-unicode"}');
+End;
+
+Function Proj_GetDocuments(Params : String; RequestId : String) : String;
+Var
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    ProjectPath, FileName, FullPath, Kind, Error : String;
+    I, Found : Integer;
+    Data, DocInfo : String;
+    First : Boolean;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    Workspace := GetWorkspace;
+    Project := ResolveOrError(Workspace, ProjectPath, RequestId, Error);
+    If Project = Nil Then Begin Result := Error; Exit; End;
+
+    Data := '[';
+    First := True;
+    Found := 0;
+    For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+    Begin
+        Doc := Project.DM_LogicalDocuments(I);
+        If Doc <> Nil Then
+        Begin
+            FileName := Doc.DM_FileName;
+            { probe-02a: DM_FullPath and DM_DocumentKind both exist in AD26. }
+            FullPath := FileName;
+            Try FullPath := Doc.DM_FullPath; Except FullPath := FileName; End;
+            If FullPath = '' Then FullPath := FileName;
+            If Not First Then Data := Data + ',';
+            First := False;
+            Inc(Found);
+            DocInfo := '{"file_name":"' + EscapeJsonString(ExtractFileName(FileName)) + '"';
+            DocInfo := DocInfo + ',"file_path":"' + EscapeJsonString(FullPath) + '"';
+            Kind := '';
+            Try Kind := Doc.DM_DocumentKind; Except Kind := ''; End;
+            If Kind = '' Then Kind := DocKindOf(FullPath);
+            DocInfo := DocInfo + ',"document_kind":"' + EscapeJsonString(Kind) + '"}';
+            Data := Data + DocInfo;
+        End;
+    End;
+    Data := Data + ']';
+
+    Result := BuildSuccessResponse(RequestId, '{"project_name":"' + EscapeJsonString(ExtractFileName(Project.DM_ProjectFullPath)) + '","documents":' + Data + ',"count":' + IntToStr(Found) + ',"path_encoding":"json-unicode"}');
+End;
+
+Function Proj_GetFocused(RequestId : String) : String;
+Var
+    Workspace : IWorkspace;
+    Project : IProject;
+    FullPath : String;
+Begin
+    Workspace := GetWorkspace;
+    If Workspace = Nil Then Begin Result := BuildErrorResponse(RequestId, 'NO_WORKSPACE', 'No workspace'); Exit; End;
+    Project := Workspace.DM_FocusedProject;
+    If Project = Nil Then
+    Begin
+        Result := BuildErrorResponse(RequestId, 'NO_FOCUSED_PROJECT', 'No project holds focus');
+        Exit;
+    End;
+    FullPath := Project.DM_ProjectFullPath;
+    Result := BuildSuccessResponse(RequestId,
+        '{"project_path":"' + EscapeJsonString(FullPath) + '"' +
+        ',"project_dir":"' + EscapeJsonString(DirOfFile(FullPath)) + '"' +
+        ',"project_name":"' + EscapeJsonString(ExtractFileName(FullPath)) + '"' +
+        ',"kind":"' + ProjectKind(FullPath) + '"' +
+        ',"document_count":' + IntToStr(Project.DM_LogicalDocumentCount) +
+        ',"path_encoding":"json-unicode"}');
+End;
+
+Function Proj_ResolveError(Workspace : IWorkspace; ProjectPath : String; RequestId : String) : String;
+Begin
+    { One rule for every project.* command, because AD22 was inconsistent: some   }
+    { returned PROJECT_NOT_FOUND for both cases, others returned NO_PROJECT.      }
+    {   explicit project_path given but not open -> PROJECT_NOT_FOUND             }
+    {   no path given and nothing focused        -> NO_PROJECT                    }
+    If Workspace = Nil Then
+        Result := BuildErrorResponse(RequestId, 'NO_WORKSPACE', 'No workspace')
+    Else If ProjectPath <> '' Then
+        Result := BuildErrorResponse(RequestId, 'PROJECT_NOT_FOUND', 'No open project matches project_path')
+    Else
+        Result := BuildErrorResponse(RequestId, 'NO_PROJECT', 'No focused project');
+End;
+
+Function Proj_TargetProject(Workspace : IWorkspace; ProjectPath : String) : IProject;
+Begin
+    Result := Nil;
+    If Workspace = Nil Then Exit;
+    If ProjectPath <> '' Then Result := FindProjectByPath(Workspace, ProjectPath)
+    Else Result := Workspace.DM_FocusedProject;
+End;
+
+Function Proj_GetMessages(Params : String; RequestId : String) : String;
+Var
+    ProjectPath : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Excess : IViolation;
+    I, Count, Limit : Integer;
+    Data, Msg, Src : String;
+    First : Boolean;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    { A real design here reports 1000 violations; an uncapped response becomes tens }
+    { of KB and slows the single-threaded poll loop.                                }
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 200);
+    Workspace := GetWorkspace;
+    Project := Proj_TargetProject(Workspace, ProjectPath);
+    If Project = Nil Then Begin Result := Proj_ResolveError(Workspace, ProjectPath, RequestId); Exit; End;
+
+    Data := '[';
+    First := True;
+    Count := 0;
+    Try
+        For I := 0 To Project.DM_ViolationCount - 1 Do
+        Begin
+            Excess := Project.DM_Violations(I);
+            If (Excess <> Nil) And (Count < Limit) Then
+            Begin
+                Msg := '';
+                Try Msg := Excess.DM_ShortDescriptorString; Except Msg := ''; End;
+                Src := '';
+                Try Src := Excess.DM_OwnerDocumentName; Except Src := ''; End;
+                If Not First Then Data := Data + ',';
+                First := False;
+                Data := Data + '{"message":"' + EscapeJsonString(Msg) + '"';
+                Data := Data + ',"source":"' + EscapeJsonString(Src) + '"}';
+                Inc(Count);
+            End;
+        End;
+    Except
+    End;
+    Data := Data + ']';
+    Result := BuildSuccessResponse(RequestId, '{"messages":' + Data + ',"count":' + IntToStr(Count) + ',"limit":' + IntToStr(Limit) + '}');
+End;
+
+Function Proj_GetCompileFreshness(Params : String; RequestId : String) : String;
+Var
+    ProjectPath, FullPath, DirtyList : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    ServerDoc : IServerDocument;
+    I, DirtyCount, OpenCount : Integer;
+    First : Boolean;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    Workspace := GetWorkspace;
+    Project := Proj_TargetProject(Workspace, ProjectPath);
+    If Project = Nil Then Begin Result := Proj_ResolveError(Workspace, ProjectPath, RequestId); Exit; End;
+
+    DirtyCount := 0;
+    OpenCount := 0;
+    DirtyList := '';
+    First := True;
+    Try
+        For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+        Begin
+            Doc := Project.DM_LogicalDocuments(I);
+            If Doc <> Nil Then
+            Begin
+                FullPath := '';
+                Try FullPath := Doc.DM_FullPath; Except FullPath := Doc.DM_FileName; End;
+                If FullPath = '' Then FullPath := Doc.DM_FileName;
+                ServerDoc := Nil;
+                Try ServerDoc := Client.GetDocumentByPath(FullPath); Except ServerDoc := Nil; End;
+                If ServerDoc <> Nil Then
+                Begin
+                    Inc(OpenCount);
+                    Try
+                        If ServerDoc.Modified Then
+                        Begin
+                            Inc(DirtyCount);
+                            If Not First Then DirtyList := DirtyList + ',';
+                            First := False;
+                            DirtyList := DirtyList + '"' + EscapeJsonString(FullPath) + '"';
+                        End;
+                    Except
+                    End;
+                End;
+            End;
+        End;
+    Except
+    End;
+
+    Result := BuildSuccessResponse(RequestId,
+        '{"compile_age_ms":null,"compile_cached":false'
+        + ',"open_doc_count":' + IntToStr(OpenCount)
+        + ',"dirty_doc_count":' + IntToStr(DirtyCount)
+        + ',"dirty_docs":[' + DirtyList + ']'
+        + ',"project":"' + EscapeJsonString(Project.DM_ProjectFullPath) + '"'
+        + ',"note":"AD26 port does not track a compile tick"}');
+End;
+
+Function Proj_GetDesignStats(Params : String; RequestId : String) : String;
+Var
+    ProjectPath, DocKind, Data : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    Comp : IComponent;
+    I, J, CompCount, PinCount, DocCount, SheetCount : Integer;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    Workspace := GetWorkspace;
+    Project := Proj_TargetProject(Workspace, ProjectPath);
+    If Project = Nil Then Begin Result := Proj_ResolveError(Workspace, ProjectPath, RequestId); Exit; End;
+
+    CompCount := 0;
+    PinCount := 0;
+    DocCount := 0;
+    SheetCount := 0;
+    For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+    Begin
+        Doc := Project.DM_LogicalDocuments(I);
+        If Doc <> Nil Then
+        Begin
+            Inc(DocCount);
+            DocKind := '';
+            Try DocKind := UpperCase(Doc.DM_DocumentKind); Except DocKind := ''; End;
+            If DocKind = 'SCH' Then
+            Begin
+                Inc(SheetCount);
+                For J := 0 To Doc.DM_ComponentCount - 1 Do
+                Begin
+                    Comp := Doc.DM_Components(J);
+                    If Comp <> Nil Then
+                    Begin
+                        Inc(CompCount);
+                        PinCount := PinCount + Comp.DM_PinCount;
+                    End;
+                End;
+            End;
+        End;
+    End;
+
+    Data := '{"sheets":' + IntToStr(SheetCount) + ',"documents":' + IntToStr(DocCount)
+        + ',"components":' + IntToStr(CompCount) + ',"pins":' + IntToStr(PinCount) + '}';
+    Result := BuildSuccessResponse(RequestId, Data);
+End;
+
+Function Proj_GetNets(Params : String; RequestId : String) : String;
+Var
+    ProjectPath, FilterComp, FilterNet, CompDesig, NetName, Data : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    Comp : IComponent;
+    Pin : IPin;
+    I, J, K, Count, Limit : Integer;
+    First : Boolean;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    FilterComp := ExtractJsonValue(Params, 'component');
+    FilterNet := ExtractJsonValue(Params, 'net_name');
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 500);
+
+    Workspace := GetWorkspace;
+    Project := Proj_TargetProject(Workspace, ProjectPath);
+    If Project = Nil Then Begin Result := Proj_ResolveError(Workspace, ProjectPath, RequestId); Exit; End;
+
+    Try Project.DM_Compile; Except End;
+
+    Data := '[';
+    First := True;
+    Count := 0;
+    For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+    Begin
+        If Count < Limit Then
+        Begin
+            Doc := Project.DM_LogicalDocuments(I);
+            If Doc <> Nil Then
+            Begin
+                For J := 0 To Doc.DM_ComponentCount - 1 Do
+                Begin
+                    If Count < Limit Then
+                    Begin
+                        Comp := Doc.DM_Components(J);
+                        If Comp <> Nil Then
+                        Begin
+                            CompDesig := Comp.DM_PhysicalDesignator;
+                            If (FilterComp = '') Or (CompDesig = FilterComp) Then
+                            Begin
+                                For K := 0 To Comp.DM_PinCount - 1 Do
+                                Begin
+                                    If Count < Limit Then
+                                    Begin
+                                        Pin := Comp.DM_Pins(K);
+                                        If Pin <> Nil Then
+                                        Begin
+                                            NetName := Pin.DM_FlattenedNetName;
+                                            If (FilterNet = '') Or (NetName = FilterNet) Then
+                                            Begin
+                                                If Not First Then Data := Data + ',';
+                                                First := False;
+                                                Data := Data + '{"component":"' + EscapeJsonString(CompDesig) + '"';
+                                                Data := Data + ',"pin":"' + EscapeJsonString(Pin.DM_PinNumber) + '"';
+                                                Data := Data + ',"pin_name":"' + EscapeJsonString(Pin.DM_PinName) + '"';
+                                                Data := Data + ',"net":"' + EscapeJsonString(NetName) + '"}';
+                                                Inc(Count);
+                                            End;
+                                        End;
+                                    End;
+                                End;
+                            End;
+                        End;
+                    End;
+                End;
+            End;
+        End;
+    End;
+    Data := Data + ']';
+    Result := BuildSuccessResponse(RequestId, '{"pins":' + Data + ',"count":' + IntToStr(Count)
+        + ',"limit":' + IntToStr(Limit) + '}');
+End;
+
+Function Proj_FindComponent(Params : String; RequestId : String) : String;
+Var
+    ProjectPath, SearchText, SearchBy, MatchValue, Data, FileName : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    Comp : IComponent;
+    I, J, Count : Integer;
+    First : Boolean;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    SearchText := ExtractJsonValue(Params, 'search_text');
+    SearchBy := ExtractJsonValue(Params, 'search_by');
+    If SearchText = '' Then Begin Result := BuildErrorResponse(RequestId, 'MISSING_PARAMS', 'search_text is required'); Exit; End;
+    If SearchBy = '' Then SearchBy := 'designator';
+
+    Workspace := GetWorkspace;
+    Project := Proj_TargetProject(Workspace, ProjectPath);
+    If Project = Nil Then Begin Result := Proj_ResolveError(Workspace, ProjectPath, RequestId); Exit; End;
+
+    Data := '[';
+    First := True;
+    Count := 0;
+    For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+    Begin
+        Doc := Project.DM_LogicalDocuments(I);
+        If Doc <> Nil Then
+        Begin
+            FileName := Doc.DM_FileName;
+            For J := 0 To Doc.DM_ComponentCount - 1 Do
+            Begin
+                Comp := Doc.DM_Components(J);
+                If Comp <> Nil Then
+                Begin
+                    If (SearchBy = 'value') Or (SearchBy = 'comment') Then
+                        MatchValue := Comp.DM_Comment
+                    Else
+                        MatchValue := Comp.DM_PhysicalDesignator;
+                    If Pos(UpperCase(SearchText), UpperCase(MatchValue)) > 0 Then
+                    Begin
+                        If Not First Then Data := Data + ',';
+                        First := False;
+                        Data := Data + '{"designator":"' + EscapeJsonString(Comp.DM_PhysicalDesignator) + '"';
+                        Data := Data + ',"comment":"' + EscapeJsonString(Comp.DM_Comment) + '"';
+                        Data := Data + ',"footprint":"' + EscapeJsonString(Comp.DM_Footprint) + '"';
+                        Data := Data + ',"lib_ref":"' + EscapeJsonString(Comp.DM_LibraryReference) + '"';
+                        Data := Data + ',"sheet":"' + EscapeJsonString(ExtractFileName(FileName)) + '"';
+                        Try
+                            Data := Data + ',"location_x":' + IntToStr(Comp.DM_LocationX);
+                            Data := Data + ',"location_y":' + IntToStr(Comp.DM_LocationY);
+                        Except
+                            Data := Data + ',"location_x":0,"location_y":0';
+                        End;
+                        Data := Data + '}';
+                        Inc(Count);
+                    End;
+                End;
+            End;
+        End;
+    End;
+    Data := Data + ']';
+    Result := BuildSuccessResponse(RequestId, '{"results":' + Data + ',"count":' + IntToStr(Count)
+        + ',"search_text":"' + EscapeJsonString(SearchText) + '","search_by":"' + EscapeJsonString(SearchBy) + '"}');
+End;
+
+Function Proj_GetBOM(Params : String; RequestId : String) : String;
+Var
+    ProjectPath, CompDesig, CompComment, CompFP, CompLib, PinList, Data : String;
+    Workspace : IWorkspace;
+    Project : IProject;
+    Doc : IDocument;
+    Comp : IComponent;
+    Pin : IPin;
+    I, J, K, Count, Limit : Integer;
+    First, FirstPin : Boolean;
+Begin
+    ProjectPath := StringReplace(ExtractJsonValue(Params, 'project_path'), '\\', '\', -1);
+    Limit := StrToIntDef(ExtractJsonValue(Params, 'limit'), 1000);
+
+    Workspace := GetWorkspace;
+    Project := Proj_TargetProject(Workspace, ProjectPath);
+    If Project = Nil Then Begin Result := Proj_ResolveError(Workspace, ProjectPath, RequestId); Exit; End;
+
+    Try Project.DM_Compile; Except End;
+
+    Data := '[';
+    First := True;
+    Count := 0;
+    For I := 0 To Project.DM_LogicalDocumentCount - 1 Do
+    Begin
+        If Count < Limit Then
+        Begin
+            Doc := Project.DM_LogicalDocuments(I);
+            If Doc <> Nil Then
+            Begin
+                For J := 0 To Doc.DM_ComponentCount - 1 Do
+                Begin
+                    If Count < Limit Then
+                    Begin
+                        Comp := Doc.DM_Components(J);
+                        If Comp <> Nil Then
+                        Begin
+                            CompDesig := Comp.DM_PhysicalDesignator;
+                            CompComment := Comp.DM_Comment;
+                            CompFP := Comp.DM_Footprint;
+                            CompLib := Comp.DM_LibraryReference;
+                            PinList := '';
+                            FirstPin := True;
+                            For K := 0 To Comp.DM_PinCount - 1 Do
+                            Begin
+                                Pin := Comp.DM_Pins(K);
+                                If Pin <> Nil Then
+                                Begin
+                                    If Not FirstPin Then PinList := PinList + ',';
+                                    FirstPin := False;
+                                    PinList := PinList + '{"pin":"' + EscapeJsonString(Pin.DM_PinNumber)
+                                        + '","name":"' + EscapeJsonString(Pin.DM_PinName)
+                                        + '","net":"' + EscapeJsonString(Pin.DM_FlattenedNetName) + '"}';
+                                End;
+                            End;
+                            If Not First Then Data := Data + ',';
+                            First := False;
+                            Data := Data + '{"designator":"' + EscapeJsonString(CompDesig) + '"';
+                            Data := Data + ',"comment":"' + EscapeJsonString(CompComment) + '"';
+                            Data := Data + ',"footprint":"' + EscapeJsonString(CompFP) + '"';
+                            Data := Data + ',"lib_ref":"' + EscapeJsonString(CompLib) + '"';
+                            Data := Data + ',"pins":[' + PinList + ']}';
+                            Inc(Count);
+                        End;
+                    End;
+                End;
+            End;
+        End;
+    End;
+    Data := Data + ']';
+    Result := BuildSuccessResponse(RequestId, '{"components":' + Data + ',"count":' + IntToStr(Count) + '}');
+End;
+
+Function HandleProjectCommand(Action : String; Params : String; RequestId : String) : String;
+Begin
+    If Action = 'get_focused' Then Result := Proj_GetFocused(RequestId)
+    Else If Action = 'get_open_projects' Then Result := Proj_GetOpenProjects(RequestId)
+    Else If Action = 'get_project_path' Then Result := Proj_GetProjectPath(Params, RequestId)
+    Else If Action = 'get_documents' Then Result := Proj_GetDocuments(Params, RequestId)
+    Else If Action = 'get_messages' Then Result := Proj_GetMessages(Params, RequestId)
+    Else If Action = 'get_compile_freshness' Then Result := Proj_GetCompileFreshness(Params, RequestId)
+    Else If Action = 'get_design_stats' Then Result := Proj_GetDesignStats(Params, RequestId)
+    Else If Action = 'get_nets' Then Result := Proj_GetNets(Params, RequestId)
+    Else If Action = 'find_component' Then Result := Proj_FindComponent(Params, RequestId)
+    Else If Action = 'get_bom' Then Result := Proj_GetBOM(Params, RequestId)
+    Else Result := BuildErrorResponse(RequestId, 'CAPABILITY_DISABLED', 'Query not available');
+End;

@@ -1,3 +1,5 @@
+> 这里保留 2026 年 11 月协议快照。当前公开运行时请看 [AD26 MCP Community](../ad26-community/README.md)。
+
 <div align="center">
 
 # AD26 MCP
