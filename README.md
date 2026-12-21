@@ -9,17 +9,17 @@
 <p align="center">An independent Model Context Protocol server for Altium Designer 26 on Windows.<br>Inspect schematics, PCB layouts, nets, BOMs and footprint pads from Codex or another MCP client.</p>
 
 <p align="center">
-  <a href="https://github.com/zzj1314sq-bot/adskills/archive/refs/heads/main.zip"><b>下载源码 ZIP</b></a>　 ·　
+  <a href="https://github.com/zzj1314sq-bot/Altium-Designer-MCP/archive/refs/heads/main.zip"><b>下载源码 ZIP</b></a>　 ·　
   <a href="ad26-community/README.md">安装与配置</a>　 ·　
   <a href="docs/queries.md">查询手册</a>　 ·　
-  <a href="https://github.com/zzj1314sq-bot/adskills/issues">反馈问题</a>
+  <a href="https://github.com/zzj1314sq-bot/Altium-Designer-MCP/issues">反馈问题</a>
 </p>
 
 <p align="center">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563a7?style=flat-square">
   <img alt="Python 3.12 和 3.13" src="https://img.shields.io/badge/Python-3.12%20%7C%203.13-236c7c?style=flat-square">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio-087968?style=flat-square">
-  <a href="https://github.com/zzj1314sq-bot/adskills/actions/workflows/ad26-docs.yml"><img alt="文档校验" src="https://github.com/zzj1314sq-bot/adskills/actions/workflows/ad26-docs.yml/badge.svg"></a>
+  <a href="https://github.com/zzj1314sq-bot/Altium-Designer-MCP/actions/workflows/ad26-docs.yml"><img alt="文档校验" src="https://github.com/zzj1314sq-bot/Altium-Designer-MCP/actions/workflows/ad26-docs.yml/badge.svg"></a>
 </p>
 
 **Altium Designer MCP** 是面向电子设计自动化（EDA）的独立项目。打开本机工程，在 Codex 等支持 stdio 的客户端中用中文提问，就可以核对器件位置、引脚网络、板层和焊盘尺寸。社区版提供 **4 个 MCP 工具、24 条设计查询** 和停止桥接服务的命令，不提供设计写入或保存入口。
